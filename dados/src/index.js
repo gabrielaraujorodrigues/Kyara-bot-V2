@@ -158,6 +158,11 @@ import {
   handleComandoGuardiao,
   ehComandoGuardiao
 } from './features/kyaraGuardiao.js';
+import {
+  handleKyaraInteracao,
+  handleComandoInteracao,
+  ehComandoInteracao
+} from './features/kyaraInteracao.js';
 import { ensureBinaries } from './utils/binarios.js';
 
 // Garante yt-dlp/ffmpeg em segundo plano assim que o bot sobe.
@@ -6022,6 +6027,18 @@ Código: *${roleCode}*`,
         }
       }
     }
+    // 💬 KYARA INTERAÇÃO — grupo parado, bom dia, vídeo do dia, xingou a Kyara, anti-link em enquete
+    if (isGroup) {
+      try {
+        const interacaoApagou = await handleKyaraInteracao({
+          sock: nazu, info, from, sender, isGroup, isGroupAdmin, isBotAdmin, isOwner,
+          body, isCmd, pushname, botJids: [botNumber, botNumberLid].filter(Boolean)
+        });
+        if (interacaoApagou) return;
+      } catch (interacaoError) {
+        console.error('[INTERAÇÃO]', interacaoError?.stack || interacaoError);
+      }
+    }
     // 🛡️ KYARA GUARDIÃ — anti-nudez (apaga + remove + áudio) e anti-briga (áudio de aviso)
     if (isGroup && !info.key.fromMe) {
       try {
@@ -8913,6 +8930,15 @@ Entre em contato com o dono do bot:
         
         return;
       }
+    }
+
+    if (isCmd && ehComandoInteracao(command)) {
+      try {
+        await handleComandoInteracao({ from, q, isGroup, isGroupAdmin, isOwner, reply });
+      } catch (interacaoCmdError) {
+        console.error('[INTERAÇÃO]', interacaoCmdError?.stack || interacaoCmdError);
+      }
+      return;
     }
 
     // 🛡️ Liga/desliga a guardiã: /antinudez on|off e /antibriga on|off
