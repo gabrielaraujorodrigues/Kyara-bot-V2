@@ -1,0 +1,20 @@
+{
+  "nomedono": "baki",
+  "numerodono": "5584987480834",
+  "numeroBot": "",
+  "nomebot": "KYARA BOT V2",
+  "prefixo": "/",
+  "lidowner": "28145558278209@lid",
+  "github_ofc": "https://github.com/gabrielaraujorodrigues/Kyara-bot-V2",
+  "autor": "baki",
+  "repositorio": "BKkyara-",
+  "WA_WEB_VERSION": {
+    "aviso": "Não mexa aqui, pode afetar o funcionamento do BOT.",
+    "value": [
+      2,
+      3000,
+      1034740716
+    ]
+  },
+  "globalMode": true
+}

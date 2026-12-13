@@ -1,0 +1,78 @@
+# 🌸 Kyara — o que mudou nesta versão
+
+## 1. Conexão (número / QR Code)
+
+O bot caía pouco depois de conectar e pedia o número de novo. Causas corrigidas:
+
+- A sessão era **apagada** em qualquer erro comum de rede (o erro era confundido com "sessão inválida"). Agora ela só é apagada quando o WhatsApp realmente desconecta o aparelho.
+- As credenciais só começavam a ser salvas **depois** do código de pareamento. Agora são salvas desde o primeiro instante.
+- Um erro logo após conectar abria uma **segunda conexão**, que derrubava a primeira. Agora existe sempre uma conexão só.
+- Qualquer erro em um comando derrubava o bot inteiro. Agora o erro é só registrado.
+- O número e o método (QR ou código) ficam salvos em `dados/database/conexao.json`. Se o código expirar ou o bot reiniciar, **um novo código aparece sozinho no painel**, sem digitar o número de novo.
+- Se o bot parar, ele reinicia sozinho.
+
+**Trocar de número ou começar do zero:** rode `npm run reset` (ou apague a pasta `dados/database/qr-code` e o arquivo `dados/database/conexao.json`) e inicie o bot.
+
+**Opcional:** defina a variável de ambiente `KYARA_NUMBER=5511999999999` no painel para nunca precisar digitar o número.
+
+## 2. Play e vídeo
+
+- `/play nome ou link` → envia a música.
+- `/video nome ou link` → envia o vídeo (também funciona `/playvid`, `/ytmp4`, `/ytmp3`).
+
+O bot não depende mais de programas instalados na hospedagem: o `yt-dlp` é baixado sozinho para `dados/bin` e o `ffmpeg` vem pelo `npm install`.
+
+**Quando o YouTube bloqueia a hospedagem** (erro "Sign in to confirm you're not a bot"), o bot não para mais: ele tenta, em ordem, outros caminhos que baixam por servidores de fora.
+
+- Música (`/play`): conversor externo → servidores intermediários → espelho → SoundCloud (procura a mesma música, só faixa completa).
+- Vídeo (`/video`): servidores intermediários → espelho (o vídeo é convertido para um formato que o WhatsApp toca). Esses serviços de vídeo são gratuitos e às vezes ficam fora do ar ou com limite de uso.
+
+Depois de um bloqueio, o bot pula o YouTube direto por 30 minutos, para responder mais rápido.
+
+Opcional: para o YouTube voltar a funcionar direto (principalmente para vídeo), exporte os cookies do YouTube (formato Netscape, `cookies.txt`) e coloque o arquivo em `dados/cookies.txt`.
+
+## 3. Menu
+
+Todos os menus mostram agora os mesmos detalhes: data, horário, ping, tempo online, memória e prefixo. Se o menu com botões falhar, o bot envia o menu em texto no lugar.
+
+## 4. Canal, foto e voz do menu
+
+- As respostas do bot não aparecem mais como "encaminhadas do canal", o menu não tem mais os botões de canal e o bot não segue canais sozinho. Para voltar: `"kyaraChannel": { "enabled": true }` no `dados/src/config.json`.
+- Foto nova do menu com o nome **KYARA BOT V2**: `dados/midias/menu.jpg` (troque o arquivo para mudar a foto).
+- Ao abrir o `/menu`, a Kyara manda um áudio de voz se apresentando: `dados/midias/menu-voz.ogg` (apague o arquivo para desligar).
+
+## 5. Guardiã do grupo (anti-nudez e anti-briga)
+
+As duas proteções já vêm **ligadas em todos os grupos**. O bot precisa ser **administrador** do grupo para apagar mensagens e remover pessoas.
+
+**Anti-nudez** — o bot analisa fotos, figurinhas (inclusive animadas), vídeos/GIFs e mídias de visualização única. Se for conteúdo +18:
+1. apaga a mensagem na hora;
+2. remove quem enviou (administradores do grupo e o dono do bot não são removidos);
+3. manda o áudio da Kyara: `dados/midias/guardiao-nudez.ogg`.
+
+**Anti-briga** — quando alguém manda um insulto ("sua puta", "arrombado", "merece morrer", "não sabe nem brincar" e muitos outros), o bot marca os envolvidos e manda o áudio de aviso: `dados/midias/guardiao-briga.ogg`. O aviso sai no máximo uma vez a cada 45 segundos por grupo. Ele só avisa, não remove ninguém.
+
+Comandos (administradores): `/antinudez on` · `/antinudez off` · `/antibriga on` · `/antibriga off`.
+
+Ajustes: a lista de insultos e o rigor da detecção de nudez (`LIMITES_NUDEZ`) ficam em `dados/src/features/kyaraGuardiao.js`. Para trocar os áudios, substitua os dois arquivos `.ogg`.
+
+A detecção de nudez roda dentro do próprio bot (sem site externo) e usa os pacotes `nsfwjs` e `@tensorflow/tfjs`, instalados pelo `npm install`. Como todo detector automático, pode errar de vez em quando.
+
+## 6. Limpeza
+
+Foram removidos os scripts de correção antigos (`corrigir_*.sh`, `fix_*.sh`, etc.), cópias de backup do código e arquivos de teste. Nada disso era usado pelo bot.
+
+## Como instalar
+
+1. Envie os arquivos para a hospedagem (substituindo os antigos).
+2. No painel, coloque como arquivo principal: `dados/src/connect.js` (se o painel só aceitar arquivo na raiz, use `connect.js`).
+3. Rode `npm install` (a maioria dos painéis faz isso sozinha).
+4. Inicie o bot. `npm start` também abre direto o `connect.js`.
+
+**Conexão sem terminal (hospedagem de bot de Discord):**
+
+- Para conectar por **código de pareamento**, abra `dados/src/config.json` e coloque o número do bot em `"numeroBot"`, só dígitos com DDI e DDD. Exemplo: `"numeroBot": "5511999999999"`. O código aparece no console do painel.
+- Se `"numeroBot"` ficar vazio e ninguém responder no console, o bot mostra o **QR Code** no console.
+- Depois de conectado, a sessão fica salva e o bot volta sozinho quando a hospedagem reinicia.
+
+O menu antigo de inicialização continua disponível com `npm run painel`.

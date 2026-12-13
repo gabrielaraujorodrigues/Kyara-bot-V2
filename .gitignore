@@ -1,0 +1,78 @@
+node_modules/
+auth/
+.env
+*.log
+*.session
+*.session.json
+dados/database/qr-code/
+
+# Temporários de mídia/download
+.tmp-youtube/
+
+# Dependências
+node_modules/
+
+# Sessão/autenticação
+auth/
+dados/auth/
+dados/database/qr-code/
+
+# Logs
+*.log
+
+# Backups temporários
+*.bak
+*.backup
+
+# Backup do Git antigo
+.git-pesado-backup/
+
+# Backups e cópias temporárias do projeto
+.backup-*/
+backup-*/
+backups/
+dados/backup-*/
+*.bak*
+*.backup*
+*.broken-*
+
+# Temporários gerados pelo bot
+dados/database/tmp/
+dados/midias/temp_*/
+
+# Arquivos de mídia temporários
+.tmp-youtube/
+
+# ============================================================
+# KYARA — BACKUPS LOCAIS / ARQUIVOS TEMPORÁRIOS
+# Nunca enviar backups para o GitHub
+# ============================================================
+
+# Backups por extensão
+*.bak
+*.backup
+*.backup-*
+*.old
+*~
+
+# Backups por nome/pasta
+backup/
+backups/
+**/backup/
+**/backups/
+
+# Arquivos de backup com nome embutido
+*backup*
+*Backup*
+*BACKUP*
+
+# Downloads temporários do KYARA
+/tmp/kyara-downloads/
+
+# Kyara: binários baixados e dados de conexão
+dados/bin/
+dados/database/conexao.json
+dados/cookies.txt
+
+# Modelo grande, baixado sozinho no primeiro uso
+dados/models/rmbg/*.onnx
