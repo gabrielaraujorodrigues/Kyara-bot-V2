@@ -18,6 +18,7 @@ import cron from 'node-cron';
 import { gerarAudioLer } from '../funcs/tts/ler.js';
 import { detectarInsulto } from './kyaraGuardiao.js';
 import { ensureBinaries } from '../utils/binarios.js';
+import { baixarMidiaYouTube } from './kyaraPlayNovo.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ESTADO_FILE = path.resolve(__dirname, '..', '..', 'database', 'interacao.json');
@@ -134,15 +135,48 @@ export function fraseDesrespeito(nomePerfil) {
     : `${nome}, você não tem direitos! Está me desrespeitando, seu lixo. Calado!`;
 }
 
+// Voz de reserva (sem chave): usada quando a voz principal (Gradium) não está configurada ou falha.
+export async function gerarVozReserva(texto) {
+  const url = 'https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=pt-BR&q=' +
+    encodeURIComponent(String(texto).slice(0, 190));
+  const resposta = await fetch(url, {
+    headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36' },
+    signal: AbortSignal.timeout(15000)
+  });
+  if (!resposta.ok) throw new Error(`voz reserva: HTTP ${resposta.status}`);
+  const mp3 = Buffer.from(await resposta.arrayBuffer());
+  if (mp3.length < 1000) throw new Error('voz reserva: áudio vazio');
+  const bins = await ensureBinaries();
+  const base = path.join(os.tmpdir(), `kyara-voz-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  try {
+    fs.writeFileSync(`${base}.mp3`, mp3);
+    await rodar(bins?.ffmpeg || 'ffmpeg', ['-y', '-i', `${base}.mp3`, '-ac', '1', '-ar', '48000',
+      '-c:a', 'libopus', '-b:a', '48k', '-application', 'voip', `${base}.ogg`], 60000);
+    return fs.readFileSync(`${base}.ogg`);
+  } finally {
+    fs.rmSync(`${base}.mp3`, { force: true });
+    fs.rmSync(`${base}.ogg`, { force: true });
+  }
+}
+
+async function gerarVoz(texto) {
+  try {
+    return (await gerarAudioLer(texto)).buffer;
+  } catch {
+    return gerarVozReserva(texto);
+  }
+}
+
+// Os áudios fixos (parado-0, parado-1, bom-dia, desrespeito-usuario) já vêm gravados em dados/midias/interacao.
 async function audioTTS(texto, chaveCache) {
   if (chaveCache) {
     const arq = path.join(CACHE_AUDIO_DIR, `${chaveCache}.ogg`);
     if (fs.existsSync(arq)) return fs.readFileSync(arq);
-    const { buffer } = await gerarAudioLer(texto);
+    const buffer = await gerarVoz(texto);
     try { fs.mkdirSync(CACHE_AUDIO_DIR, { recursive: true }); fs.writeFileSync(arq, buffer); } catch {}
     return buffer;
   }
-  return (await gerarAudioLer(texto)).buffer;
+  return gerarVoz(texto);
 }
 
 async function membros(sock, grupo) {
@@ -201,7 +235,7 @@ export async function handleKyaraInteracao({
       if (Date.now() - ultimo > 30 * 1000) {
         avisosDesrespeito.set(sender, Date.now());
         try {
-          const audio = await audioTTS(fraseDesrespeito(pushname));
+          const audio = await audioTTS(fraseDesrespeito(pushname), primeiroNome(pushname) ? undefined : 'desrespeito-usuario');
           await sock.sendMessage(from, { audio, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: info });
         } catch (e) { console.error('[INTERAÇÃO] Áudio desrespeito:', e?.message || e); }
       }
@@ -243,7 +277,6 @@ async function bomDia() {
   }
 }
 
-const BUSCAS_VIDEO = ['shorts engraçados brasil', 'memes engraçados shorts', 'videos engraçados curtos', 'pegadinhas engraçadas shorts', 'shorts humor brasileiro'];
 function rodar(cmd, args, timeout = 120000) {
   return new Promise((resolve, reject) => {
     const p = spawn(cmd, args);
@@ -255,26 +288,77 @@ function rodar(cmd, args, timeout = 120000) {
     p.on('close', (c) => { clearTimeout(t); c === 0 ? resolve(out) : reject(new Error(err.slice(-300))); });
   });
 }
-async function baixarVideoEngracado() {
+const HASHTAGS_VIDEO = ['shortsengracados', 'humorbrasil', 'memesbr', 'videosengracados', 'tentenaorir', 'memesbrasileiros'];
+const videosJaEnviados = [];
+
+// Lista Shorts do YouTube (a listagem funciona mesmo quando o download direto está bloqueado).
+async function listarShorts() {
   await ensureBinaries();
-  const busca = BUSCAS_VIDEO[Math.floor(Math.random() * BUSCAS_VIDEO.length)];
-  const lista = await rodar('yt-dlp', ['--flat-playlist', '--print', 'id', '--match-filter', 'duration<=60', `ytsearch15:${busca}`]);
-  const ids = lista.split('\n').map((s) => s.trim()).filter(Boolean);
-  if (!ids.length) throw new Error('nenhum vídeo encontrado');
-  const id = ids[Math.floor(Math.random() * ids.length)];
+  const tags = [...HASHTAGS_VIDEO].sort(() => Math.random() - 0.5);
+  for (const tag of tags.slice(0, 3)) {
+    try {
+      const lista = await rodar('yt-dlp', ['--flat-playlist', '--print', 'id', '--playlist-end', '25',
+        `https://www.youtube.com/hashtag/${tag}/shorts`], 60000);
+      const ids = lista.split('\n').map((x) => x.trim()).filter((x) => /^[\w-]{11}$/.test(x) && !videosJaEnviados.includes(x));
+      if (ids.length) return ids.sort(() => Math.random() - 0.5);
+    } catch {}
+  }
+  throw new Error('nenhum vídeo encontrado');
+}
+
+async function baixarDireto(id) {
   const arq = path.join(os.tmpdir(), `kyara-reel-${Date.now()}.mp4`);
-  await rodar('yt-dlp', ['-f', 'mp4[height<=720]/best[ext=mp4]/best', '--max-filesize', '15M', '--merge-output-format', 'mp4', '-o', arq, `https://www.youtube.com/shorts/${id}`], 180000);
-  const buffer = fs.readFileSync(arq);
-  fs.rmSync(arq, { force: true });
-  return buffer;
+  try {
+    await rodar('yt-dlp', ['-f', 'mp4[height<=720]/best[ext=mp4]/best', '--max-filesize', '15M', '--merge-output-format', 'mp4', '-o', arq, `https://www.youtube.com/shorts/${id}`], 180000);
+    return fs.readFileSync(arq);
+  } finally {
+    fs.rmSync(arq, { force: true });
+  }
+}
+
+// Quando o YouTube bloqueia a hospedagem: baixa pelos mesmos caminhos alternativos do /video.
+async function baixarPorCaminhoAlternativo(id) {
+  let baixado = null;
+  try {
+    baixado = await baixarMidiaYouTube({ id, title: 'Vídeo do dia', author: 'YouTube', seconds: 0 }, 'video');
+    return fs.readFileSync(baixado.file);
+  } finally {
+    if (baixado?.dir) fs.rmSync(baixado.dir, { recursive: true, force: true });
+  }
+}
+
+export async function baixarVideoEngracado() {
+  const ids = await listarShorts();
+  let ultimoErro = null;
+  for (const id of ids.slice(0, 3)) {
+    for (const baixar of [baixarDireto, baixarPorCaminhoAlternativo]) {
+      try {
+        const buffer = await baixar(id);
+        if (buffer.length < 20 * 1024) throw new Error('vídeo vazio');
+        if (buffer.length > 40 * 1024 * 1024) throw new Error('vídeo grande demais');
+        videosJaEnviados.push(id);
+        if (videosJaEnviados.length > 60) videosJaEnviados.shift();
+        return buffer;
+      } catch (e) {
+        ultimoErro = e;
+      }
+    }
+  }
+  throw ultimoErro || new Error('não consegui baixar');
 }
 
 async function videoDoDia() {
   const sock = global.kyaraInteracaoSock;
   if (!sock) return;
+  let video;
+  try {
+    video = await baixarVideoEngracado(); // um vídeo só, enviado a todos os grupos
+  } catch (e) {
+    console.error('[INTERAÇÃO] Vídeo do dia:', String(e?.message || e).slice(0, 200));
+    return;
+  }
   for (const grupo of gruposAtivos()) {
     try {
-      const video = await baixarVideoEngracado();
       await sock.sendMessage(grupo, { video, mimetype: 'video/mp4', viewOnce: true, caption: '😂 Vídeo do dia da Kyara! Reajam aí, gente 👀' });
     } catch (e) { console.error('[INTERAÇÃO] Vídeo do dia:', grupo, e?.message || e); }
     await new Promise((r) => setTimeout(r, 5000));

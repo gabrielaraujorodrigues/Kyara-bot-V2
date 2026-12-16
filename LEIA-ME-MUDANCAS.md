@@ -76,3 +76,14 @@ Foram removidos os scripts de correção antigos (`corrigir_*.sh`, `fix_*.sh`, e
 - Depois de conectado, a sessão fica salva e o bot volta sozinho quando a hospedagem reinicia.
 
 O menu antigo de inicialização continua disponível com `npm run painel`.
+
+## Interação do grupo (grupo parado, bom dia, vídeo do dia, respeito)
+
+Já vem ligada em todos os grupos. Administradores desligam ou ligam com `/interacao off` e `/interacao on`.
+
+- **Grupo parado:** depois de 2 horas sem mensagens (entre 9h e 22h), a Kyara manda um áudio marcando todos. No máximo 2 vezes por dia, com 4 horas entre uma e outra, alternando as duas frases.
+- **Bom dia:** todo dia às 8h, áudio de bom dia marcando todos.
+- **Vídeo do dia:** todo dia às 16h, um vídeo curto e engraçado do YouTube em visualização única. Se o YouTube bloquear a hospedagem, o bot baixa pelos mesmos caminhos alternativos do `/video`.
+- **Respeito:** se alguém xinga a Kyara (respondendo a ela, marcando ela ou escrevendo "kyara"), ela responde em áudio falando o primeiro nome do perfil da pessoa, ou "usuário" quando o perfil não tem nome.
+
+Os áudios fixos já vêm gravados em `dados/midias/interacao/` (`parado-0.ogg`, `parado-1.ogg`, `bom-dia.ogg`, `desrespeito-usuario.ogg`). Para trocar, substitua os arquivos. A fala com o nome da pessoa é gerada na hora e não precisa de chave nenhuma.
