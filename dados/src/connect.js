@@ -202,6 +202,7 @@ import CaptchaIndex from './utils/captchaIndex.js';
 import { extractId, routeOwnerFlow, isOwnerFlowId } from './core/nativeFlow/owner-flow-router.js';
 import { sendOwnerMain } from './core/nativeFlow/owner-flow.js';
 import { installGlobalButtons } from './core/nativeFlow/autoButtons.js';
+import { registrarEntradasNoGrupo } from './features/kyaraApresentacao.js';
 import { getCurrentPrefix, normalizeOutgoingContent, normalizeOutgoingRelayMessage } from './core/runtime/kyara-runtime.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -3410,6 +3411,8 @@ try {
                 console.log('�📦 Full event data:', JSON.stringify(inf, null, 2));
                 console.log('🐛 ================================================\n');
             }
+            // 🙋 Apresentação obrigatória de quem entra (antes de o evento ser alterado abaixo)
+            registrarEntradasNoGrupo(KyaraSock, { ...inf, participants: [...(inf.participants || [])] });
             await handleGroupParticipantsUpdate(KyaraSock, inf);
         });
 

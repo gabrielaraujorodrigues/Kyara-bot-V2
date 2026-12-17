@@ -50,7 +50,13 @@ As duas proteções já vêm **ligadas em todos os grupos**. O bot precisa ser *
 2. remove quem enviou (administradores do grupo e o dono do bot não são removidos);
 3. manda o áudio da Kyara: `dados/midias/guardiao-nudez.ogg`.
 
-**Anti-briga** — quando alguém manda um insulto ("sua puta", "arrombado", "merece morrer", "não sabe nem brincar" e muitos outros), o bot marca os envolvidos e manda o áudio de aviso: `dados/midias/guardiao-briga.ogg`. O aviso sai no máximo uma vez a cada 45 segundos por grupo. Ele só avisa, não remove ninguém.
+**Anti-briga** — o bot não reage mais a um palavrão solto. Ele só age quando percebe uma **briga de verdade**, dentro de 5 minutos:
+- duas pessoas trocando ofensas (uma xinga, a outra devolve);
+- duas ou mais pessoas ofendendo várias vezes ao mesmo tempo;
+- a mesma pessoa atacando alguém 3 vezes seguidas;
+- uma ameaça direta ("vou te bater", "vou te matar"...).
+
+Quando isso acontece, ele marca os envolvidos, manda o aviso em texto e o áudio `dados/midias/guardiao-briga.ogg`. **Quem foi avisado e atacar de novo nos 15 minutos seguintes é removido na hora** (administradores e o dono do bot não são removidos; o bot precisa ser administrador).
 
 Comandos (administradores): `/antinudez on` · `/antinudez off` · `/antibriga on` · `/antibriga off`.
 
@@ -83,7 +89,21 @@ Já vem ligada em todos os grupos. Administradores desligam ou ligam com `/inter
 
 - **Grupo parado:** depois de 2 horas sem mensagens (entre 9h e 22h), a Kyara manda um áudio marcando todos. No máximo 2 vezes por dia, com 4 horas entre uma e outra, alternando as duas frases.
 - **Bom dia:** todo dia às 8h, áudio de bom dia marcando todos.
-- **Vídeo do dia:** todo dia às 16h, um vídeo curto e engraçado do YouTube em visualização única. Se o YouTube bloquear a hospedagem, o bot baixa pelos mesmos caminhos alternativos do `/video`.
+- **Vídeo para animar:** duas vezes por dia, às 12h e às 19h, um vídeo curto e engraçado do YouTube em visualização única. Se o YouTube bloquear a hospedagem, o bot baixa pelos mesmos caminhos alternativos do `/video`.
 - **Respeito:** se alguém xinga a Kyara (respondendo a ela, marcando ela ou escrevendo "kyara"), ela responde em áudio falando o primeiro nome do perfil da pessoa, ou "usuário" quando o perfil não tem nome.
 
-Os áudios fixos já vêm gravados em `dados/midias/interacao/` (`parado-0.ogg`, `parado-1.ogg`, `bom-dia.ogg`, `desrespeito-usuario.ogg`). Para trocar, substitua os arquivos. A fala com o nome da pessoa é gerada na hora e não precisa de chave nenhuma.
+Os áudios fixos já vêm gravados em `dados/midias/interacao/` (`parado-0.ogg`, `parado-1.ogg`, `bom-dia.ogg`, `desrespeito-usuario.ogg`). Para trocar, substitua os arquivos. A fala com o nome da pessoa é gerada na hora, com a voz afinada no estilo anime, e não precisa de chave nenhuma.
+
+## Apresentação obrigatória de quem entra
+
+Já vem ligada em todos os grupos. Administradores desligam ou ligam com `/apresentacao off` e `/apresentacao on`. O bot precisa ser **administrador** para remover.
+
+1. Quando pessoas entram (por link ou quando você aceita os pedidos), a Kyara espera 20 segundos para juntar todo mundo, marca todas e manda o texto e o áudio `dados/midias/interacao/apresentacao.ogg`: idade, foto em visualização única e cidade, com prazo de **10 minutos**.
+2. Conta como apresentado quem, nesse prazo, mandar **uma foto** (visualização única ou normal) **e a idade** escrita (na legenda ou em outra mensagem). A Kyara reage com ✅ quando a apresentação fica completa. A cidade não tem como ser conferida automaticamente.
+3. Quando o prazo acaba, quem entrou e não se apresentou é removido. Quem se apresentou fica. Administradores nunca são removidos.
+
+## Play mais rápido
+
+- O download começa no mesmo instante em que o cartão da música é enviado (antes esperava o cartão).
+- O YouTube é baixado em pedaços paralelos, o que evita a lentidão proposital dele.
+- O caminho que funcionou por último é tentado primeiro nos 30 minutos seguintes, em vez de repetir os que falharam.

@@ -75,6 +75,17 @@ const BLOCK_MEMORY_MS = 30 * 60 * 1000;
 
 let youtubeBlockedUntil = 0;
 
+/* O caminho que funcionou por último é tentado primeiro (resposta mais rápida). */
+const lastGoodMethod = {};
+
+export function ordenarMetodos(methods, preferido) {
+  if (!preferido) return methods;
+  return [
+    ...methods.filter(([name]) => name === preferido),
+    ...methods.filter(([name]) => name !== preferido)
+  ];
+}
+
 /* Para testes: KYARA_PLAY_SKIP="yt-dlp,reserva" desliga métodos. */
 const SKIPPED_METHODS = new Set(
   String(process.env.KYARA_PLAY_SKIP || '')
@@ -343,6 +354,9 @@ async function downloadWithYtDlp(video, kind, dir, bins) {
     '--retries', '2',
     '--fragment-retries', '2',
     '--socket-timeout', '20',
+    /* Baixa em pedaços paralelos: o YouTube não segura a velocidade. */
+    '--concurrent-fragments', '4',
+    '--http-chunk-size', '10M',
     '--max-filesize', '200M',
     '-o', path.join(dir, '%(id)s.%(ext)s')
   ];
@@ -354,7 +368,7 @@ async function downloadWithYtDlp(video, kind, dir, bins) {
   if (kind === 'audio') {
     if (ffmpegOk) {
       base.push(
-        '-f', 'bestaudio[ext=m4a]/bestaudio/18/best',
+        '-f', '140/bestaudio[ext=m4a]/bestaudio/18/best',
         '-x',
         '--audio-format', 'mp3',
         '--audio-quality', '128K'
@@ -921,7 +935,11 @@ export async function baixarMidiaYouTube(video, kind) {
     ]);
   }
 
-  const methods = allMethods.filter(([name]) => !SKIPPED_METHODS.has(name));
+  const lembrado = lastGoodMethod[kind];
+  const methods = ordenarMetodos(
+    allMethods.filter(([name]) => !SKIPPED_METHODS.has(name)),
+    lembrado && Date.now() < lembrado.until ? lembrado.name : null
+  );
 
   const errors = [];
 
@@ -932,6 +950,8 @@ export async function baixarMidiaYouTube(video, kind) {
       let file = await fn();
 
       if (kind === 'audio') file = await toMp3(file, bins);
+
+      lastGoodMethod[kind] = { name, until: Date.now() + BLOCK_MEMORY_MS };
 
       return { file, dir, method: name };
     } catch (error) {
@@ -1085,19 +1105,22 @@ export async function handleKyaraPlay({
 
     const card = buildCard(video, kind);
 
-    try {
-      await sock.sendMessage(
+    /* O download começa na hora, enquanto o cartão é enviado em paralelo. */
+    const downloadPromise = baixarMidiaYouTube(video, kind);
+    downloadPromise.catch(() => {});
+
+    const cardPromise = sock
+      .sendMessage(
         from,
         { image: { url: video.thumbnail }, caption: card },
         { quoted: info }
-      );
-    } catch {
-      await say(card);
-    }
+      )
+      .catch(() => say(card));
 
-    await react(sock, from, info, '⏳');
+    react(sock, from, info, '⏳');
 
-    const result = await baixarMidiaYouTube(video, kind);
+    const result = await downloadPromise;
+    await cardPromise;
 
     tempDir = result.dir;
 

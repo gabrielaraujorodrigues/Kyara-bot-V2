@@ -2,7 +2,7 @@
 // 1) Grupo parado: quando ninguém fala por um tempo, a Kyara manda um áudio
 //    chamando todo mundo (no máximo 2 vezes por dia, frases alternando).
 // 2) Bom dia diário em áudio marcando todos.
-// 3) Vídeo engraçado (Shorts do YouTube) em visualização única, 1x por dia.
+// 3) Vídeo engraçado (Shorts do YouTube) em visualização única, 2x por dia.
 // 4) Resposta em áudio quando alguém xinga a própria Kyara.
 // 5) Anti-link em enquetes (normais, invisíveis ou que não dá pra apagar):
 //    apaga, remove quem mandou e manda o áudio de risada.
@@ -150,7 +150,9 @@ export async function gerarVozReserva(texto) {
   const base = path.join(os.tmpdir(), `kyara-voz-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   try {
     fs.writeFileSync(`${base}.mp3`, mp3);
-    await rodar(bins?.ffmpeg || 'ffmpeg', ['-y', '-i', `${base}.mp3`, '-ac', '1', '-ar', '48000',
+    // Deixa a voz fina, no estilo anime, parecida com a dos áudios gravados.
+    await rodar(bins?.ffmpeg || 'ffmpeg', ['-y', '-i', `${base}.mp3`,
+      '-af', 'aresample=48000,asetrate=48000*1.32,aresample=48000,atempo=0.86', '-ac', '1', '-ar', '48000',
       '-c:a', 'libopus', '-b:a', '48k', '-application', 'voip', `${base}.ogg`], 60000);
     return fs.readFileSync(`${base}.ogg`);
   } finally {
@@ -288,7 +290,8 @@ function rodar(cmd, args, timeout = 120000) {
     p.on('close', (c) => { clearTimeout(t); c === 0 ? resolve(out) : reject(new Error(err.slice(-300))); });
   });
 }
-const HASHTAGS_VIDEO = ['shortsengracados', 'humorbrasil', 'memesbr', 'videosengracados', 'tentenaorir', 'memesbrasileiros'];
+const HASHTAGS_VIDEO = ['shortsengracados', 'humorbrasil', 'memesbr', 'videosengracados', 'tentenaorir', 'memesbrasileiros', 'comediabrasil', 'risadas', 'videosvirais', 'pegadinhas'];
+export const HORARIOS_VIDEO = [12, 19]; // dois vídeos por dia (horário de Brasília)
 const videosJaEnviados = [];
 
 // Lista Shorts do YouTube (a listagem funciona mesmo quando o download direto está bloqueado).
@@ -359,7 +362,7 @@ async function videoDoDia() {
   }
   for (const grupo of gruposAtivos()) {
     try {
-      await sock.sendMessage(grupo, { video, mimetype: 'video/mp4', viewOnce: true, caption: '😂 Vídeo do dia da Kyara! Reajam aí, gente 👀' });
+      await sock.sendMessage(grupo, { video, mimetype: 'video/mp4', viewOnce: true, caption: '😂 Vídeo da Kyara pra animar o grupo! Reajam aí, gente 👀' });
     } catch (e) { console.error('[INTERAÇÃO] Vídeo do dia:', grupo, e?.message || e); }
     await new Promise((r) => setTimeout(r, 5000));
   }
@@ -370,8 +373,10 @@ export function iniciarAgendador() {
   agendadorIniciado = true;
   setInterval(() => verificarGruposParados().catch(() => {}), 10 * 60 * 1000);
   cron.schedule('0 8 * * *', () => bomDia().catch(() => {}), { timezone: FUSO });
-  cron.schedule('0 16 * * *', () => videoDoDia().catch(() => {}), { timezone: FUSO });
-  console.log('[INTERAÇÃO] Agendador da Kyara iniciado (grupo parado, bom dia 8h, vídeo 16h).');
+  for (const hora of HORARIOS_VIDEO) {
+    cron.schedule(`0 ${hora} * * *`, () => videoDoDia().catch(() => {}), { timezone: FUSO });
+  }
+  console.log(`[INTERAÇÃO] Agendador da Kyara iniciado (grupo parado, bom dia 8h, vídeo ${HORARIOS_VIDEO.join('h e ')}h).`);
 }
 
 /* ───────────────────────────── Comando ───────────────────────────── */

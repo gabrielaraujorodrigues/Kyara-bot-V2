@@ -2,8 +2,9 @@
 // 1) Anti-nudez: analisa fotos, figurinhas, vídeos/GIFs e mídias de
 //    visualização única enviadas no grupo. Se for conteúdo +18, apaga a
 //    mensagem, remove quem enviou e manda um áudio da Kyara.
-// 2) Anti-briga: detecta insultos no grupo e manda um áudio de aviso
-//    marcando os envolvidos.
+// 2) Anti-briga: só age quando há uma briga de verdade (troca de ataques,
+//    ameaça ou alguém atacando sem parar). Avisa em áudio marcando os
+//    envolvidos e remove na hora quem continuar depois do aviso.
 //
 // Comandos (admins): antinudez on|off  •  antibriga on|off
 
@@ -166,8 +167,85 @@ export function detectarInsulto(texto, dirigida = false) {
   return null;
 }
 
+/* ───────────── Briga de verdade (não é só um palavrão solto) ───────────── */
+
+export const REGRAS_BRIGA = {
+  janelaMs: 5 * 60 * 1000,        // os ataques precisam acontecer dentro deste tempo
+  ataquesMesmoAutor: 3,           // uma pessoa atacando alguém 3 vezes seguidas
+  ataquesCadaLado: 2,             // ou duas pessoas se atacando 2 vezes cada
+  avisoValeMs: 15 * 60 * 1000     // depois do aviso, quem atacar de novo neste tempo é removido
+};
+
+const REGEX_AMEACA = /(?:^| )(?:vou te (?:matar|bater|quebrar|arrebentar|pegar|achar|encher de)|te arrebento|te mato|te quebro|te pego la fora|merece morrer|devia morrer|deveria morrer|tomara que morra|se mata)(?= |$)/;
+
+const numeroDe = (jid) => String(jid || '').split('@')[0].split(':')[0];
+
+/**
+ * Diz se a mensagem é um ataque a outra pessoa (insulto dirigido ou ameaça).
+ * Um palavrão solto, sem ser para ninguém, não conta.
+ */
+export function ehAtaque(texto, dirigida = false) {
+  const limpo = normalizarTexto(texto);
+  if (!limpo) return null;
+  if (REGEX_AMEACA.test(limpo)) return { insulto: limpo.match(REGEX_AMEACA)[0].trim(), ameaca: true };
+  const insulto = detectarInsulto(texto, dirigida);
+  if (!insulto) return null;
+  const paraAlguem = dirigida || REGEX_DIRIGIDA.test(limpo) || REGEX_FRASES.test(limpo);
+  return paraAlguem ? { insulto, ameaca: false } : null;
+}
+
+/**
+ * Regra pura: recebe os ataques recentes do grupo e diz se já é uma briga.
+ * ataques = [{ de, para: [jids], quando, ameaca }]
+ */
+export function avaliarBriga(ataques, agora = Date.now(), regras = REGRAS_BRIGA) {
+  const recentes = (ataques || []).filter((a) => agora - a.quando <= regras.janelaMs);
+  const ultimo = recentes[recentes.length - 1];
+  if (!ultimo) return { briga: false, envolvidos: [] };
+
+  const mesmo = (a, b) => numeroDe(a) === numeroDe(b);
+  const porAutor = new Map();
+  for (const a of recentes) {
+    const chave = numeroDe(a.de);
+    porAutor.set(chave, [...(porAutor.get(chave) || []), a]);
+  }
+  const unicos = (lista) => {
+    const vistos = new Set();
+    return lista.filter((jid) => jid && !vistos.has(numeroDe(jid)) && vistos.add(numeroDe(jid)));
+  };
+
+  // 1) Ameaça direta a alguém.
+  if (ultimo.ameaca) return { briga: true, motivo: 'ameaca', envolvidos: unicos([ultimo.de, ...ultimo.para]) };
+
+  // 2) Um atacou o outro e o outro devolveu.
+  const devolvido = recentes.find((a) => !mesmo(a.de, ultimo.de) &&
+    (ultimo.para.some((p) => mesmo(p, a.de)) || a.para.some((p) => mesmo(p, ultimo.de))));
+  if (devolvido) return { briga: true, motivo: 'troca', envolvidos: unicos([ultimo.de, devolvido.de]) };
+
+  // 3) Duas ou mais pessoas atacando várias vezes ao mesmo tempo.
+  const quentes = [...porAutor.values()].filter((lista) => lista.length >= regras.ataquesCadaLado);
+  if (quentes.length >= 2) return { briga: true, motivo: 'discussao', envolvidos: unicos(quentes.map((l) => l[0].de)) };
+
+  // 4) A mesma pessoa atacando alguém sem parar.
+  const doAutor = porAutor.get(numeroDe(ultimo.de)) || [];
+  if (doAutor.length >= regras.ataquesMesmoAutor) {
+    return { briga: true, motivo: 'insistencia', envolvidos: unicos([ultimo.de, ...doAutor.flatMap((a) => a.para)]) };
+  }
+  return { briga: false, envolvidos: [] };
+}
+
+/** Quem já foi avisado e ataca de novo dentro do prazo deve ser removido. */
+export function deveRemoverPorBriga(avisadoEm, agora = Date.now(), regras = REGRAS_BRIGA) {
+  return !!avisadoEm && agora - avisadoEm <= regras.avisoValeMs;
+}
+
 const ultimasFalas = new Map(); // grupo -> [{ jid, quando }]
-const ultimoAvisoBriga = new Map(); // grupo -> timestamp
+const brigas = new Map(); // grupo -> { ataques: [], avisados: Map(numero -> quando), ultimoAviso }
+
+function estadoBriga(grupo) {
+  if (!brigas.has(grupo)) brigas.set(grupo, { ataques: [], avisados: new Map(), ultimoAviso: 0 });
+  return brigas.get(grupo);
+}
 
 function registrarFala(grupo, jid) {
   const lista = (ultimasFalas.get(grupo) || []).filter((item) => item.jid !== jid);
@@ -194,8 +272,6 @@ function contextoDaMensagem(message) {
   return {};
 }
 
-const numeroDe = (jid) => String(jid || '').split('@')[0].split(':')[0];
-
 async function enviarAudio(sock, grupo, arquivo, mentions = [], quoted) {
   if (!fs.existsSync(arquivo)) return false;
   await sock.sendMessage(
@@ -212,35 +288,77 @@ async function enviarAudio(sock, grupo, arquivo, mentions = [], quoted) {
   return true;
 }
 
-async function tratarBriga({ sock, info, grupo, remetente, texto, botJids }) {
+const marcar = (jids) => jids.map((jid) => `@${numeroDe(jid)}`).join(' ');
+
+async function tratarBriga({ sock, info, grupo, remetente, texto, botJids, ehAdmin, botEhAdmin, ehDono }) {
   const contexto = contextoDaMensagem(info.message);
   const marcados = (contexto.mentionedJid || []).filter(Boolean);
   const respondido = contexto.participant || null;
   const dirigida = marcados.length > 0 || !!respondido;
 
-  const insulto = detectarInsulto(texto, dirigida);
   const anterior = ultimoOutroFalante(grupo, remetente);
   registrarFala(grupo, remetente);
-  if (!insulto) return false;
 
-  const agora = Date.now();
-  if (agora - (ultimoAvisoBriga.get(grupo) || 0) < INTERVALO_AVISO_BRIGA_MS) return false;
-  ultimoAvisoBriga.set(grupo, agora);
+  const ataque = ehAtaque(texto, dirigida);
+  if (!ataque) return false;
 
   const ehBot = (jid) => botJids.some((bot) => numeroDe(bot) === numeroDe(jid));
   const alvos = [...marcados, respondido].filter(Boolean);
   if (!alvos.length && anterior) alvos.push(anterior);
-  const envolvidos = [...new Set([remetente, ...alvos])].filter((jid) => jid && !ehBot(jid));
-  if (!envolvidos.length) return false;
+  const para = alvos.filter((jid) => !ehBot(jid) && numeroDe(jid) !== numeroDe(remetente));
+  if (!para.length) return false; // xingou a própria Kyara ou ninguém: não é briga entre membros
 
-  const marcacoes = envolvidos.map((jid) => `@${numeroDe(jid)}`).join(' ');
+  const agora = Date.now();
+  const st = estadoBriga(grupo);
+
+  // Já foi avisado e continuou: remoção na hora.
+  if (deveRemoverPorBriga(st.avisados.get(numeroDe(remetente)), agora)) {
+    if (botEhAdmin && !ehAdmin && !ehDono) {
+      try {
+        await sock.groupParticipantsUpdate(grupo, [remetente], 'remove');
+        st.avisados.delete(numeroDe(remetente));
+        await sock.sendMessage(grupo, {
+          text: `🚫 @${numeroDe(remetente)} foi removido(a) por continuar a briga depois do aviso.`,
+          mentions: [remetente]
+        });
+        console.log(`[GUARDIÃ] Removido por briga em ${grupo}: ${numeroDe(remetente)}`);
+        return true;
+      } catch (error) {
+        console.warn('[GUARDIÃ] Não consegui remover por briga:', error?.message || error);
+      }
+    } else if (agora - st.ultimoAviso >= INTERVALO_AVISO_BRIGA_MS) {
+      st.ultimoAviso = agora;
+      await sock.sendMessage(grupo, {
+        text: botEhAdmin
+          ? `⚠️ @${numeroDe(remetente)} chega de briga! Você já foi avisado(a).`
+          : `⚠️ @${numeroDe(remetente)} continuou a briga. Preciso ser administradora para remover.`,
+        mentions: [remetente]
+      }, { quoted: info });
+    }
+    return false;
+  }
+
+  st.ataques = [...st.ataques.filter((a) => agora - a.quando <= REGRAS_BRIGA.janelaMs), { de: remetente, para, quando: agora, ameaca: ataque.ameaca }].slice(-30);
+
+  const resultado = avaliarBriga(st.ataques, agora);
+  if (!resultado.briga) return false;
+  if (agora - st.ultimoAviso < INTERVALO_AVISO_BRIGA_MS) return false;
+  st.ultimoAviso = agora;
+
+  const envolvidos = resultado.envolvidos.filter((jid) => jid && !ehBot(jid));
+  if (!envolvidos.length) return false;
+  for (const jid of envolvidos) st.avisados.set(numeroDe(jid), agora);
+
   await sock.sendMessage(
     grupo,
-    { text: `⚠️ ${marcacoes}`, mentions: envolvidos },
+    {
+      text: `⚠️ ${marcar(envolvidos)}\nParem com a briga *agora*. Quem continuar será removido do grupo na hora.`,
+      mentions: envolvidos
+    },
     { quoted: info }
   );
   await enviarAudio(sock, grupo, AUDIO_BRIGA, envolvidos);
-  console.log(`[GUARDIÃ] Aviso de briga em ${grupo} ("${insulto}")`);
+  console.log(`[GUARDIÃ] Briga detectada em ${grupo} (${resultado.motivo}: "${ataque.insulto}")`);
   return true;
 }
 
@@ -497,7 +615,8 @@ export async function handleKyaraGuardiao({
   if (protecaoLigada(from, 'antibriga') && body && !isCmd) {
     try {
       await tratarBriga({
-        sock, info, grupo: from, remetente: sender, texto: body, botJids
+        sock, info, grupo: from, remetente: sender, texto: body, botJids,
+        ehAdmin: !!isGroupAdmin, botEhAdmin: !!isBotAdmin, ehDono: !!isOwner
       });
     } catch (error) {
       console.error('[GUARDIÃ] Erro no anti-briga:', error?.message || error);

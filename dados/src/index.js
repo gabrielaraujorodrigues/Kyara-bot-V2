@@ -163,6 +163,11 @@ import {
   handleComandoInteracao,
   ehComandoInteracao
 } from './features/kyaraInteracao.js';
+import {
+  handleKyaraApresentacao,
+  handleComandoApresentacao,
+  ehComandoApresentacao
+} from './features/kyaraApresentacao.js';
 import { ensureBinaries } from './utils/binarios.js';
 
 // Garante yt-dlp/ffmpeg em segundo plano assim que o bot sobe.
@@ -6027,6 +6032,14 @@ Código: *${roleCode}*`,
         }
       }
     }
+    // 🙋 KYARA APRESENTAÇÃO — anota quem acabou de entrar e já se apresentou
+    if (isGroup) {
+      try {
+        handleKyaraApresentacao({ sock: nazu, info, from, sender, isGroup, body });
+      } catch (apresentacaoError) {
+        console.error('[APRESENTAÇÃO]', apresentacaoError?.stack || apresentacaoError);
+      }
+    }
     // 💬 KYARA INTERAÇÃO — grupo parado, bom dia, vídeo do dia, xingou a Kyara, anti-link em enquete
     if (isGroup) {
       try {
@@ -8930,6 +8943,15 @@ Entre em contato com o dono do bot:
         
         return;
       }
+    }
+
+    if (isCmd && ehComandoApresentacao(command)) {
+      try {
+        await handleComandoApresentacao({ from, q, isGroup, isGroupAdmin, isOwner, reply });
+      } catch (apresentacaoCmdError) {
+        console.error('[APRESENTAÇÃO]', apresentacaoCmdError?.stack || apresentacaoCmdError);
+      }
+      return;
     }
 
     if (isCmd && ehComandoInteracao(command)) {
