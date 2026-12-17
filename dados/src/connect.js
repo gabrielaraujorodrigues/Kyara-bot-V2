@@ -186,7 +186,7 @@ import readline from 'readline';
 import pino from 'pino';
 import fs from 'fs/promises';
 import path, { dirname, join } from 'path';
-import qrcode from 'qrcode-terminal';
+import { mostrarQrConexao, removerQrImagem } from './utils/qrConexao.js';
 import { readFile } from 'fs/promises';
 import { readFileSync, writeFileSync } from 'fs';
 import { fileURLToPath } from 'url';
@@ -3858,16 +3858,10 @@ const processMessage = async (info) => {
                 !hasSavedSession(KyaraSock.authState.creds) &&
                 KyaraSock.__kyaraConnectionMethod !== 'pairing'
             ) {
-                console.log('');
-                console.log('🔗 🌸 KYARA • QR CODE (um novo aparece quando este expirar):');
-                qrcode.generate(qr, {
-                    small: true
-                }, (qrcodeText) => {
-                    console.log(qrcodeText);
-                });
-                console.log('📱 Escaneie o QR code acima com o WhatsApp para autenticar o bot.');
+                await mostrarQrConexao(qr);
             }
             if (connection === 'open') {
+                removerQrImagem().catch(() => {});
 
 
                 enableKyaraCleanRuntime();
