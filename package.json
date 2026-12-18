@@ -24,6 +24,7 @@
         "@distube/ytdl-core": "^4.16.12",
         "@hapi/boom": "^10.0.1",
         "@img/sharp-wasm32": "^0.35.4",
+        "@tensorflow-models/coco-ssd": "^2.2.3",
         "@tensorflow/tfjs": "^4.22.0",
         "axios": "^1.13.2",
         "baileys": "^7.0.0-rc14",

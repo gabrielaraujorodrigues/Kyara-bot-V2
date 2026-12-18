@@ -107,3 +107,69 @@ Já vem ligada em todos os grupos. Administradores desligam ou ligam com `/apres
 - O download começa no mesmo instante em que o cartão da música é enviado (antes esperava o cartão).
 - O YouTube é baixado em pedaços paralelos, o que evita a lentidão proposital dele.
 - O caminho que funcionou por último é tentado primeiro nos 30 minutos seguintes, em vez de repetir os que falharam.
+
+---
+
+# 🌸 Correções desta versão (apresentação, bom dia, vídeo, play, anti-spam e conversa por IA)
+
+## Apresentação de quem entra
+
+**O que estava errado:** o WhatsApp não entrega o conteúdo de fotos em visualização única para bots (aparelhos conectados). A mensagem chegava vazia, o bot ignorava e a pessoa era removida mesmo tendo se apresentado.
+
+**Como ficou:**
+
+- A Kyara agora percebe que a foto em visualização única foi enviada e **só isso já basta**: a pessoa fica apresentada e não é removida, sem precisar escrever nada (o bot não consegue abrir esse tipo de foto; isso é uma limitação do WhatsApp).
+- Em **foto normal**, a Kyara abre a imagem e lê a legenda:
+  - foto de **pessoa** → vale;
+  - **anime/desenho** → apaga a foto e remove a pessoa na hora;
+  - **outra coisa** (paisagem, objeto, bicho) → não vale; ela avisa e a pessoa pode mandar outra foto antes do prazo.
+- Com foto normal, a apresentação só fica completa com **foto + nome + idade + cidade**. A Kyara avisa o que está faltando e confirma com ✅ quando termina.
+- Se o detector falhar por algum motivo, a foto é aceita: ninguém é removido por erro do bot.
+- Não dá para saber se a foto de uma pessoa real foi tirada da internet.
+
+Para mudar o comportamento da visualização única, edite `VISU_UNICA_FECHADA` em `dados/src/features/kyaraApresentacao.js` (`'pedir-texto'`, `'aceitar'` ou `'foto-normal'`). O rigor do detector fica em `LIMITES_FOTO`, em `dados/src/features/kyaraVisao.js`.
+
+## Bom dia e vídeo do dia
+
+**O que estava errado:** a agenda só começava depois que alguém mandava mensagem em um grupo, e só valia para grupos que já tinham conversado desde que o bot ligou. Se a hospedagem reiniciasse de madrugada, o bom dia das 8h não saía.
+
+**Como ficou:**
+
+- A agenda começa assim que o WhatsApp conecta e vale para **todos os grupos** em que o bot está.
+- Se o bot estiver desligado na hora certa, ele envia ao voltar: bom dia até antes das 11h, cada vídeo até 3 horas depois do horário (12h e 19h).
+- Se o envio falhar, ele tenta de novo depois de 10 minutos (até 4 vezes).
+- O vídeo agora vai como vídeo normal (antes era visualização única) e a busca tem um caminho de reserva.
+
+## Play mais rápido
+
+Antes os caminhos de download eram tentados um depois do outro (o bot só passava para o próximo quando o anterior desistia). Agora eles **disputam uma corrida**: largam com 5 segundos de diferença, o primeiro que terminar é enviado e os outros são cancelados. O áudio do YouTube também não é mais convertido para MP3 (só reempacotado, o que leva menos de um segundo).
+
+Quando o YouTube bloqueia a hospedagem, a música vem do SoundCloud em no máximo ~25 segundos (pode ser outra gravação da mesma música).
+
+## Anti-spam automático
+
+Já vem ligado em todos os grupos, sem comando. Administradores e o dono não são afetados.
+
+- **Qualquer link** remove quem mandou: link normal, escondido com caracteres invisíveis, em enquete, convite de grupo ou anúncio embutido. Links de música/vídeo dentro de comandos do bot (`/play https://youtu.be/...`) continuam liberados.
+- **Venda e golpe** ("estou vendendo...", "notas falsas", "cartão clonado"...), inclusive em enquete.
+- Mesmo quando a mensagem não pode ser apagada, quem mandou é removido (o bot precisa ser administrador).
+
+Desligar/ligar: `/antispam off` e `/antispam on`. As listas ficam em `dados/src/features/kyaraAntiSpam.js`.
+
+## Conversa por IA em áudio
+
+Quando alguém escreve "bot" ou "kyara" na mensagem, marca a Kyara ou responde a ela, ela responde em **áudio**. A conversa continua por 2 minutos sem precisar chamar de novo. O dono também pode conversar (ela sabe quem é o dono).
+
+Desligar/ligar: `/conversa off` e `/conversa on`.
+
+**Para a Kyara responder qualquer assunto, coloque uma chave de IA** em `dados/config/ia-conversa.json`:
+
+```json
+{ "apiKey": "SUA_CHAVE_AQUI", "baseUrl": "https://api.groq.com/openai/v1", "model": "" }
+```
+
+Serve qualquer serviço compatível com a OpenAI (Groq tem plano gratuito). Com `"model"` vazio, o bot escolhe um modelo sozinho. Sem chave, a Kyara usa respostas prontas simples ("Tô bem! E você, como está?").
+
+## Instalação
+
+Envie os arquivos, rode `npm install` (há um pacote novo: `@tensorflow-models/coco-ssd`) e reinicie o bot.

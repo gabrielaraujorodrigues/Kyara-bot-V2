@@ -202,7 +202,8 @@ import CaptchaIndex from './utils/captchaIndex.js';
 import { extractId, routeOwnerFlow, isOwnerFlowId } from './core/nativeFlow/owner-flow-router.js';
 import { sendOwnerMain } from './core/nativeFlow/owner-flow.js';
 import { installGlobalButtons } from './core/nativeFlow/autoButtons.js';
-import { registrarEntradasNoGrupo } from './features/kyaraApresentacao.js';
+import { registrarEntradasNoGrupo, registrarVisuUnicaFechada, observarVisuUnica } from './features/kyaraApresentacao.js';
+import { iniciarInteracao } from './features/kyaraInteracao.js';
 import { getCurrentPrefix, normalizeOutgoingContent, normalizeOutgoingRelayMessage } from './core/runtime/kyara-runtime.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -3412,6 +3413,7 @@ try {
                 console.log('🐛 ================================================\n');
             }
             // 🙋 Apresentação obrigatória de quem entra (antes de o evento ser alterado abaixo)
+            observarVisuUnica(KyaraSock);
             registrarEntradasNoGrupo(KyaraSock, { ...inf, participants: [...(inf.participants || [])] });
             await handleGroupParticipantsUpdate(KyaraSock, inf);
         });
@@ -3588,6 +3590,22 @@ const kyaraNativeFlowHandler = async (info) => {
 }
 
 const processMessage = async (info) => {
+
+        // 🙋 Foto em visualização única: o WhatsApp não entrega o conteúdo para bots,
+        // então a mensagem chega vazia. A apresentação precisa saber que ela foi enviada.
+        try {
+            if (info && !info.message && info.key?.isViewOnce && String(info.key?.remoteJid || '').endsWith('@g.us')) {
+                const k = info.key;
+                await registrarVisuUnicaFechada(
+                    KyaraSock,
+                    k.remoteJid,
+                    [k.participant, k.participantAlt, k.participantPn, k.participantLid, info.participant],
+                    k
+                );
+            }
+        } catch (visuUnicaError) {
+            console.error('[APRESENTAÇÃO]', visuUnicaError?.message || visuUnicaError);
+        }
 
         // [KYARA_ANTI_PAYMENT_AUTO_V1]
         try {
@@ -3862,6 +3880,15 @@ const processMessage = async (info) => {
             }
             if (connection === 'open') {
                 removerQrImagem().catch(() => {});
+
+                // 💬 Bom dia, vídeo do dia e apresentação passam a valer assim que conecta,
+                // sem depender de alguém mandar mensagem no grupo.
+                try {
+                    iniciarInteracao(KyaraSock);
+                    observarVisuUnica(KyaraSock);
+                } catch (interacaoStartError) {
+                    console.error('[INTERAÇÃO]', interacaoStartError?.message || interacaoStartError);
+                }
 
 
                 enableKyaraCleanRuntime();

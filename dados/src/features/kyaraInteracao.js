@@ -4,21 +4,26 @@
 // 2) Bom dia diário em áudio marcando todos.
 // 3) Vídeo engraçado (Shorts do YouTube) em visualização única, 2x por dia.
 // 4) Resposta em áudio quando alguém xinga a própria Kyara.
-// 5) Anti-link em enquetes (normais, invisíveis ou que não dá pra apagar):
-//    apaga, remove quem mandou e manda o áudio de risada.
+// 5) Anti-spam automático: qualquer link (normal, invisível, em enquete,
+//    convite) e anúncio de venda/golpe. Apaga, remove quem mandou e manda
+//    o áudio de risada. Mesmo quando a mensagem não pode ser apagada, quem
+//    mandou é removido.
+// 6) Conversa por IA em áudio com quem puxa assunto com a Kyara.
 //
-// Comando (admins): interacao on|off
+// Comandos (admins): interacao on|off • antispam on|off • conversa on|off
 
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
-import cron from 'node-cron';
 import { gerarAudioLer } from '../funcs/tts/ler.js';
 import { detectarInsulto } from './kyaraGuardiao.js';
 import { ensureBinaries } from '../utils/binarios.js';
 import { baixarMidiaYouTube } from './kyaraPlayNovo.js';
+import { motivoDeSpam } from './kyaraAntiSpam.js';
+import { deveConversar, conversarEmAudio, ultimaRespostaPara } from './kyaraConversa.js';
+import ytSearch from 'yt-search';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ESTADO_FILE = path.resolve(__dirname, '..', '..', 'database', 'interacao.json');
@@ -67,6 +72,8 @@ function grupoEstado(grupo) {
   return st.grupos[grupo];
 }
 export function interacaoLigada(grupo) { return grupoEstado(grupo).ativo !== false; }
+export function antispamLigado(grupo) { return grupoEstado(grupo).antispam !== false; }
+export function conversaLigada(grupo) { return grupoEstado(grupo).conversa !== false; }
 
 /* ──────────────────────────── Utilidades ──────────────────────────── */
 
@@ -136,15 +143,32 @@ export function fraseDesrespeito(nomePerfil) {
 }
 
 // Voz de reserva (sem chave): usada quando a voz principal (Gradium) não está configurada ou falha.
+/** Divide um texto longo em pedaços de até `limite` letras, sem cortar palavras. */
+export function dividirParaVoz(texto, limite = 190) {
+  const pedacos = [];
+  let atual = '';
+  for (const palavra of String(texto || '').replace(/\s+/g, ' ').trim().split(' ')) {
+    if (!palavra) continue;
+    if (atual && `${atual} ${palavra}`.length > limite) { pedacos.push(atual); atual = ''; }
+    atual = atual ? `${atual} ${palavra}` : palavra.slice(0, limite);
+    if (/[.!?]$/.test(palavra) && atual.length > limite * 0.6) { pedacos.push(atual); atual = ''; }
+  }
+  if (atual) pedacos.push(atual);
+  return pedacos.slice(0, 6);
+}
+
 export async function gerarVozReserva(texto) {
-  const url = 'https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=pt-BR&q=' +
-    encodeURIComponent(String(texto).slice(0, 190));
-  const resposta = await fetch(url, {
-    headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36' },
-    signal: AbortSignal.timeout(15000)
-  });
-  if (!resposta.ok) throw new Error(`voz reserva: HTTP ${resposta.status}`);
-  const mp3 = Buffer.from(await resposta.arrayBuffer());
+  const partes = [];
+  for (const pedaco of dividirParaVoz(texto)) {
+    const url = 'https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=pt-BR&q=' + encodeURIComponent(pedaco);
+    const resposta = await fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36' },
+      signal: AbortSignal.timeout(15000)
+    });
+    if (!resposta.ok) throw new Error(`voz reserva: HTTP ${resposta.status}`);
+    partes.push(Buffer.from(await resposta.arrayBuffer()));
+  }
+  const mp3 = Buffer.concat(partes);
   if (mp3.length < 1000) throw new Error('voz reserva: áudio vazio');
   const bins = await ensureBinaries();
   const base = path.join(os.tmpdir(), `kyara-voz-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
@@ -161,7 +185,7 @@ export async function gerarVozReserva(texto) {
   }
 }
 
-async function gerarVoz(texto) {
+export async function gerarVoz(texto) {
   try {
     return (await gerarAudioLer(texto)).buffer;
   } catch {
@@ -182,7 +206,8 @@ async function audioTTS(texto, chaveCache) {
 }
 
 async function membros(sock, grupo) {
-  const meta = await sock.groupMetadata(grupo);
+  // Se a lista de membros falhar, o áudio vai mesmo assim (sem marcar).
+  const meta = await sock.groupMetadata(grupo).catch(() => null);
   return (meta?.participants || []).map((p) => p.id || p.jid || p.lid).filter(Boolean);
 }
 
@@ -201,7 +226,7 @@ const avisosDesrespeito = new Map();
 
 export async function handleKyaraInteracao({
   sock, info, from, sender, isGroup, isGroupAdmin, isBotAdmin, isOwner,
-  body, isCmd, pushname, botJids = []
+  body, isCmd, pushname, botJids = [], nomeDono = '', nomeBot = ''
 }) {
   if (!isGroup || !info?.message) return false;
   global.kyaraInteracaoSock = sock;
@@ -212,45 +237,126 @@ export async function handleKyaraInteracao({
   g.ultimaMsg = Date.now();
   salvarEstado();
 
-  // Anti-link em enquetes / convites
-  if (!isGroupAdmin && !isOwner && ehEnquete(info.message) && temLinkDeGrupo(info.message)) {
-    try { await sock.sendMessage(from, { delete: info.key }); } catch {}
-    if (isBotAdmin) {
-      try { await sock.groupParticipantsUpdate(from, [sender], 'remove'); } catch {}
+  // Anti-spam automático: link (até escondido ou em enquete) e venda/golpe
+  if (!isGroupAdmin && !isOwner && antispamLigado(from)) {
+    const motivo = motivoDeSpam(info.message, { ehComando: !!isCmd });
+    if (motivo) {
+      await punirSpam({ sock, info, from, sender, isBotAdmin, motivo });
+      return true;
     }
-    try {
-      const audio = await audioTTS(FRASE_LINK_ENQUETE, 'link-enquete');
-      await sock.sendMessage(from, { audio, mimetype: 'audio/ogg; codecs=opus', ptt: true });
-    } catch (e) { console.error('[INTERAÇÃO] Áudio anti-link:', e?.message || e); }
-    return true;
   }
 
-  // Xingou a Kyara (marcou ou respondeu a bot)
-  if (body && !isCmd && interacaoLigada(from)) {
-    const ctx = Object.values(info.message).find((v) => v && typeof v === 'object' && v.contextInfo)?.contextInfo || {};
-    const nums = botJids.map((j) => String(j).split('@')[0].split(':')[0]);
-    const alvo = [ctx.participant, ...(ctx.mentionedJid || [])].filter(Boolean)
-      .some((j) => nums.includes(String(j).split('@')[0].split(':')[0]));
-    const citaNome = /\bkyara\b/i.test(body);
-    if ((alvo || citaNome) && detectarInsulto(body, true)) {
-      const ultimo = avisosDesrespeito.get(sender) || 0;
-      if (Date.now() - ultimo > 30 * 1000) {
-        avisosDesrespeito.set(sender, Date.now());
-        try {
-          const audio = await audioTTS(fraseDesrespeito(pushname), primeiroNome(pushname) ? undefined : 'desrespeito-usuario');
-          await sock.sendMessage(from, { audio, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: info });
-        } catch (e) { console.error('[INTERAÇÃO] Áudio desrespeito:', e?.message || e); }
-      }
+  if (!body || isCmd || !interacaoLigada(from)) return false;
+
+  const ctx = Object.values(info.message).find((v) => v && typeof v === 'object' && v.contextInfo)?.contextInfo || {};
+  const nums = botJids.map((j) => String(j).split('@')[0].split(':')[0]);
+  const alvo = [ctx.participant, ...(ctx.mentionedJid || [])].filter(Boolean)
+    .some((j) => nums.includes(String(j).split('@')[0].split(':')[0]));
+
+  // Xingou a Kyara (marcou, respondeu ou escreveu "kyara"/"bot")
+  const citaNome = /\b(kyara|bot)\b/i.test(body);
+  if ((alvo || citaNome) && detectarInsulto(body, true)) {
+    const ultimo = avisosDesrespeito.get(sender) || 0;
+    if (Date.now() - ultimo > 30 * 1000) {
+      avisosDesrespeito.set(sender, Date.now());
+      try {
+        const audio = await audioTTS(fraseDesrespeito(pushname), primeiroNome(pushname) ? undefined : 'desrespeito-usuario');
+        await sock.sendMessage(from, { audio, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: info });
+      } catch (e) { console.error('[INTERAÇÃO] Áudio desrespeito:', e?.message || e); }
     }
+    return false;
+  }
+
+  // Conversa por IA, respondida em áudio (não trava as outras mensagens do grupo)
+  if (conversaLigada(from) && deveConversar({
+    texto: body, falouComBot: alvo, ultimaResposta: ultimaRespostaPara(from, sender)
+  })) {
+    conversarEmAudio({
+      sock, info, grupo: from, pessoa: sender, texto: body, nome: primeiroNome(pushname),
+      ehDono: !!isOwner, nomeDono: primeiroNome(nomeDono), nomeBot: primeiroNome(nomeBot) || 'Kyara', gerarVoz
+    }).catch((e) => console.error('[CONVERSA]', e?.message || e));
   }
   return false;
+}
+
+async function punirSpam({ sock, info, from, sender, isBotAdmin, motivo }) {
+  try { await sock.sendMessage(from, { delete: info.key }); } catch {}
+  // Mesmo que a mensagem não possa ser apagada, quem mandou é removido.
+  if (isBotAdmin) {
+    try { await sock.groupParticipantsUpdate(from, [sender], 'remove'); } catch {}
+  }
+  const numero = String(sender).split('@')[0].split(':')[0];
+  try {
+    await sock.sendMessage(from, {
+      text: motivo === 'venda'
+        ? `🚫 @${numero} ${isBotAdmin ? 'foi removido(a)' : 'mandou mensagem proibida'}: venda e divulgação não são permitidas aqui.`
+        : `🚫 @${numero} ${isBotAdmin ? 'foi removido(a)' : 'mandou mensagem proibida'}: link não é permitido aqui.` +
+          (isBotAdmin ? '' : '\nPreciso ser administradora para remover.'),
+      mentions: [sender]
+    });
+  } catch {}
+  try {
+    const audio = await audioTTS(FRASE_LINK_ENQUETE, 'link-enquete');
+    await sock.sendMessage(from, { audio, mimetype: 'audio/ogg; codecs=opus', ptt: true });
+  } catch (e) { console.error('[INTERAÇÃO] Áudio anti-spam:', e?.message || e); }
+  console.log(`[INTERAÇÃO] Anti-spam (${motivo}) em ${from}: ${numero}`);
 }
 
 /* ───────────────────────────── Agendador ───────────────────────────── */
 
 let agendadorIniciado = false;
+
+// Grupos que já conversaram com o bot (usado pelo aviso de grupo parado).
 function gruposAtivos() {
   return Object.entries(lerEstado().grupos).filter(([, g]) => g.ativo !== false).map(([id]) => id);
+}
+
+// Todos os grupos em que o bot está (bom dia e vídeo), mesmo os que ainda
+// não mandaram mensagem desde que o bot ligou. Pula os desligados com
+// /interacao off e os grupos fechados onde o bot não pode escrever.
+async function gruposParaEnviar(sock) {
+  const desligado = (id) => lerEstado().grupos[id]?.ativo === false;
+  try {
+    const todos = await sock.groupFetchAllParticipating();
+    const bot = [sock?.user?.id, sock?.user?.lid].map((j) => String(j || '').split('@')[0].split(':')[0]).filter(Boolean);
+    const ids = Object.values(todos || {}).filter((meta) => {
+      if (!meta?.id || desligado(meta.id) || meta.isCommunity) return false;
+      if (!meta.announce) return true;
+      return (meta.participants || []).some((m) => m.admin &&
+        [m.id, m.jid, m.lid, m.phoneNumber].some((j) => bot.includes(String(j || '').split('@')[0].split(':')[0])));
+    }).map((meta) => meta.id);
+    if (ids.length) return ids;
+  } catch (e) {
+    console.warn('[INTERAÇÃO] Lista de grupos:', String(e?.message || e).slice(0, 120));
+  }
+  return gruposAtivos();
+}
+
+/* Agenda diária (horário de Brasília). Se o bot estiver desligado na hora
+ * certa, ele ainda envia ao voltar, enquanto estiver dentro da tolerância. */
+export const HORA_BOM_DIA = 8;
+export const TOLERANCIA_BOM_DIA_H = 3; // bom dia vale das 8h até antes das 11h
+export const TOLERANCIA_VIDEO_H = 3;   // cada vídeo vale por até 3 horas depois do horário
+
+/** Regra pura: o que já deveria ter sido enviado hoje e ainda não foi. */
+export function tarefasPendentes(agenda, agora = Date.now(), horariosVideo = [12, 19]) {
+  const hoje = diaBrasil(agora);
+  const hora = horaBrasil(agora);
+  const feitas = agenda?.dia === hoje ? (agenda.feitas || []) : [];
+  const pendentes = [];
+  if (hora >= HORA_BOM_DIA && hora < HORA_BOM_DIA + TOLERANCIA_BOM_DIA_H && !feitas.includes('bomDia')) pendentes.push('bomDia');
+  for (const h of horariosVideo) {
+    if (hora >= h && hora < h + TOLERANCIA_VIDEO_H && !feitas.includes(`video${h}`)) pendentes.push(`video${h}`);
+  }
+  return pendentes;
+}
+
+function marcarFeita(tarefa) {
+  const st = lerEstado();
+  const hoje = diaBrasil();
+  if (st.agenda?.dia !== hoje) st.agenda = { dia: hoje, feitas: [] };
+  if (!st.agenda.feitas.includes(tarefa)) st.agenda.feitas.push(tarefa);
+  salvarEstado();
 }
 
 async function verificarGruposParados() {
@@ -269,14 +375,18 @@ async function verificarGruposParados() {
   }
 }
 
+// Devolve quantos grupos receberam.
 async function bomDia() {
   const sock = global.kyaraInteracaoSock;
-  if (!sock) return;
-  for (const grupo of gruposAtivos()) {
-    try { await enviarAudioMarcandoTodos(sock, grupo, FRASE_BOM_DIA, 'bom-dia'); }
+  if (!sock) return 0;
+  let enviados = 0;
+  for (const grupo of await gruposParaEnviar(sock)) {
+    try { await enviarAudioMarcandoTodos(sock, grupo, FRASE_BOM_DIA, 'bom-dia'); enviados += 1; }
     catch (e) { console.error('[INTERAÇÃO] Bom dia:', grupo, e?.message || e); }
     await new Promise((r) => setTimeout(r, 3000));
   }
+  console.log(`[INTERAÇÃO] Bom dia enviado para ${enviados} grupo(s).`);
+  return enviados;
 }
 
 function rodar(cmd, args, timeout = 120000) {
@@ -304,6 +414,15 @@ async function listarShorts() {
         `https://www.youtube.com/hashtag/${tag}/shorts`], 60000);
       const ids = lista.split('\n').map((x) => x.trim()).filter((x) => /^[\w-]{11}$/.test(x) && !videosJaEnviados.includes(x));
       if (ids.length) return ids.sort(() => Math.random() - 0.5);
+    } catch {}
+  }
+  // Reserva: procura vídeos curtos pela busca comum do YouTube.
+  for (const termo of ['shorts engraçados brasil', 'memes brasileiros shorts', 'tente não rir shorts']) {
+    try {
+      const achados = ((await ytSearch(termo))?.videos || [])
+        .filter((v) => v.videoId && Number(v.seconds) >= 5 && Number(v.seconds) <= 90 && !videosJaEnviados.includes(v.videoId))
+        .map((v) => v.videoId);
+      if (achados.length) return achados.sort(() => Math.random() - 0.5);
     } catch {}
   }
   throw new Error('nenhum vídeo encontrado');
@@ -350,49 +469,88 @@ export async function baixarVideoEngracado() {
   throw ultimoErro || new Error('não consegui baixar');
 }
 
+// Devolve quantos grupos receberam.
 async function videoDoDia() {
   const sock = global.kyaraInteracaoSock;
-  if (!sock) return;
-  let video;
-  try {
-    video = await baixarVideoEngracado(); // um vídeo só, enviado a todos os grupos
-  } catch (e) {
-    console.error('[INTERAÇÃO] Vídeo do dia:', String(e?.message || e).slice(0, 200));
-    return;
-  }
-  for (const grupo of gruposAtivos()) {
+  if (!sock) return 0;
+  const video = await baixarVideoEngracado(); // um vídeo só, enviado a todos os grupos
+  let enviados = 0;
+  for (const grupo of await gruposParaEnviar(sock)) {
     try {
-      await sock.sendMessage(grupo, { video, mimetype: 'video/mp4', viewOnce: true, caption: '😂 Vídeo da Kyara pra animar o grupo! Reajam aí, gente 👀' });
+      await sock.sendMessage(grupo, { video, mimetype: 'video/mp4', caption: '😂 Vídeo da Kyara pra animar o grupo! Reajam aí, gente 👀' });
+      enviados += 1;
     } catch (e) { console.error('[INTERAÇÃO] Vídeo do dia:', grupo, e?.message || e); }
     await new Promise((r) => setTimeout(r, 5000));
+  }
+  console.log(`[INTERAÇÃO] Vídeo do dia enviado para ${enviados} grupo(s).`);
+  return enviados;
+}
+
+let agendaOcupada = false;
+const tentativas = new Map(); // tarefa → { vezes, proxima }
+
+// Confere a agenda a cada minuto. Uma tarefa que falha é tentada de novo
+// depois de 10 minutos (até 4 vezes), em vez de ser perdida.
+export async function conferirAgenda() {
+  const sock = global.kyaraInteracaoSock;
+  if (agendaOcupada || !sock?.user) return;
+  agendaOcupada = true;
+  try {
+    for (const tarefa of tarefasPendentes(lerEstado().agenda, Date.now(), HORARIOS_VIDEO)) {
+      const chave = `${diaBrasil()}:${tarefa}`;
+      const t = tentativas.get(chave) || { vezes: 0, proxima: 0 };
+      if (t.vezes >= 4) { marcarFeita(tarefa); continue; }
+      if (Date.now() < t.proxima) continue;
+      tentativas.set(chave, { vezes: t.vezes + 1, proxima: Date.now() + 10 * 60 * 1000 });
+      try {
+        const enviados = tarefa === 'bomDia' ? await bomDia() : await videoDoDia();
+        if (enviados > 0) marcarFeita(tarefa);
+      } catch (e) {
+        console.error(`[INTERAÇÃO] ${tarefa} (tentativa ${t.vezes + 1}):`, String(e?.message || e).slice(0, 200));
+      }
+    }
+  } finally {
+    agendaOcupada = false;
   }
 }
 
 export function iniciarAgendador() {
   if (agendadorIniciado) return;
   agendadorIniciado = true;
-  setInterval(() => verificarGruposParados().catch(() => {}), 10 * 60 * 1000);
-  cron.schedule('0 8 * * *', () => bomDia().catch(() => {}), { timezone: FUSO });
-  for (const hora of HORARIOS_VIDEO) {
-    cron.schedule(`0 ${hora} * * *`, () => videoDoDia().catch(() => {}), { timezone: FUSO });
-  }
-  console.log(`[INTERAÇÃO] Agendador da Kyara iniciado (grupo parado, bom dia 8h, vídeo ${HORARIOS_VIDEO.join('h e ')}h).`);
+  setInterval(() => verificarGruposParados().catch(() => {}), 10 * 60 * 1000).unref?.();
+  setInterval(() => conferirAgenda().catch(() => {}), 60 * 1000).unref?.();
+  setTimeout(() => conferirAgenda().catch(() => {}), 20 * 1000).unref?.();
+  console.log(`[INTERAÇÃO] Agendador da Kyara iniciado (grupo parado, bom dia ${HORA_BOM_DIA}h, vídeo ${HORARIOS_VIDEO.join('h e ')}h).`);
+}
+
+/** Chamado assim que o WhatsApp conecta: a agenda não depende mais de alguém mandar mensagem. */
+export function iniciarInteracao(sock) {
+  if (!sock) return;
+  global.kyaraInteracaoSock = sock;
+  iniciarAgendador();
 }
 
 /* ───────────────────────────── Comando ───────────────────────────── */
 
+const COMANDOS = {
+  interacao: ['ativo', '💬 Interação da Kyara', '(grupo parado, bom dia, vídeo do dia e resposta a xingamentos)'],
+  antispam: ['antispam', '🚫 Anti-spam', '(remove quem manda link, link escondido, link em enquete ou anúncio de venda)'],
+  conversa: ['conversa', '🗣️ Conversa por IA em áudio', '(a Kyara responde em áudio quem puxa assunto com ela)']
+};
 export function ehComandoInteracao(command) {
-  return String(command || '').toLowerCase() === 'interacao';
+  return Object.hasOwn(COMANDOS, String(command || '').toLowerCase());
 }
-export async function handleComandoInteracao({ from, q, isGroup, isGroupAdmin, isOwner, reply }) {
+export async function handleComandoInteracao({ command = 'interacao', from, q, isGroup, isGroupAdmin, isOwner, reply }) {
   if (!isGroup) return reply('Esse comando é só para grupos.');
   if (!isGroupAdmin && !isOwner) return reply('Só admins podem usar esse comando.');
+  const nome = Object.hasOwn(COMANDOS, String(command).toLowerCase()) ? String(command).toLowerCase() : 'interacao';
+  const [campo, titulo, detalhe] = COMANDOS[nome];
   const op = String(q || '').trim().toLowerCase();
   const g = grupoEstado(from);
   if (op === 'on' || op === 'off') {
-    g.ativo = op === 'on';
+    g[campo] = op === 'on';
     salvarEstado();
-    return reply(`💬 Interação da Kyara ${g.ativo ? 'ligada' : 'desligada'} neste grupo.`);
+    return reply(`${titulo}: ${g[campo] ? 'ligado' : 'desligado'} neste grupo.`);
   }
-  return reply(`💬 Interação: ${g.ativo !== false ? 'ligada' : 'desligada'}\nUse: interacao on | interacao off\n(grupo parado, bom dia, vídeo do dia e resposta a xingamentos)`);
+  return reply(`${titulo}: ${g[campo] !== false ? 'ligado' : 'desligado'}\nUse: ${nome} on | ${nome} off\n${detalhe}`);
 }

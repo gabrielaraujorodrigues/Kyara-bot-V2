@@ -26,6 +26,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawn } from 'child_process';
+import { AsyncLocalStorage } from 'async_hooks';
 import { fileURLToPath } from 'url';
 import ytSearch from 'yt-search';
 
@@ -77,6 +78,49 @@ let youtubeBlockedUntil = 0;
 
 /* O caminho que funcionou por último é tentado primeiro (resposta mais rápida). */
 const lastGoodMethod = {};
+const GOOD_METHOD_MEMORY_MS = 6 * 60 * 60 * 1000;
+const GOOD_METHOD_FILE = path.resolve(__dirname, '..', '..', 'database', 'play-metodo.json');
+
+try {
+  Object.assign(lastGoodMethod, JSON.parse(fs.readFileSync(GOOD_METHOD_FILE, 'utf8')));
+} catch {}
+
+function lembrarMetodo(kind, name) {
+  /* O SoundCloud é lembrado por menos tempo, para o YouTube voltar a ser tentado. */
+  const memoria = name === 'soundcloud' ? BLOCK_MEMORY_MS : GOOD_METHOD_MEMORY_MS;
+
+  lastGoodMethod[kind] = { name, until: Date.now() + memoria };
+
+  try {
+    fs.mkdirSync(path.dirname(GOOD_METHOD_FILE), { recursive: true });
+    fs.writeFileSync(GOOD_METHOD_FILE, JSON.stringify(lastGoodMethod));
+  } catch {}
+}
+
+/*
+ * Corrida entre os caminhos de download: eles começam com alguns segundos
+ * de diferença e o primeiro que terminar vence. Os outros são cancelados.
+ */
+const corrida = new AsyncLocalStorage();
+
+/* De quantos em quantos segundos um novo caminho entra na corrida. */
+export const INTERVALO_LARGADA_MS = 5000;
+
+/* A partir deste tempo, a música achada no SoundCloud já pode ser enviada. */
+export const ESPERA_MAXIMA_YOUTUBE_MS = 25000;
+
+function sinalDaCorrida() {
+  return corrida.getStore()?.signal || null;
+}
+
+function sinalComLimite(ms) {
+  const sinais = [AbortSignal.timeout(ms)];
+  const daCorrida = sinalDaCorrida();
+
+  if (daCorrida) sinais.push(daCorrida);
+
+  return sinais.length > 1 ? AbortSignal.any(sinais) : sinais[0];
+}
 
 export function ordenarMetodos(methods, preferido) {
   if (!preferido) return methods;
@@ -201,6 +245,23 @@ function run(command, args, timeoutMs = ATTEMPT_TIMEOUT_MS) {
 
     let stderr = '';
     let finished = false;
+
+    const cancelamento = sinalDaCorrida();
+    const aoCancelar = () => {
+      if (finished) return;
+
+      finished = true;
+      clearTimeout(timer);
+
+      try {
+        child.kill('SIGKILL');
+      } catch {}
+
+      reject(new Error('cancelado'));
+    };
+
+    if (cancelamento?.aborted) setImmediate(aoCancelar);
+    else cancelamento?.addEventListener('abort', aoCancelar, { once: true });
 
     const timer = setTimeout(() => {
       if (finished) return;
@@ -366,16 +427,13 @@ async function downloadWithYtDlp(video, kind, dir, bins) {
   }
 
   if (kind === 'audio') {
-    if (ffmpegOk) {
-      base.push(
-        '-f', '140/bestaudio[ext=m4a]/bestaudio/18/best',
-        '-x',
-        '--audio-format', 'mp3',
-        '--audio-quality', '128K'
-      );
-    } else {
-      base.push('-f', '140/bestaudio[ext=m4a]/18');
-    }
+    /* Baixa o áudio pronto (m4a). Converter para MP3 só atrasava o envio. */
+    base.push(
+      '-f',
+      ffmpegOk
+        ? '140/bestaudio[ext=m4a]/bestaudio/18/best'
+        : '140/bestaudio[ext=m4a]/18'
+    );
   } else if (ffmpegOk) {
     base.push(
       '-f',
@@ -496,7 +554,7 @@ async function downloadWithPiped(video, kind, dir) {
     try {
       const response = await fetch(`${api}/streams/${video.id}`, {
         headers: { 'User-Agent': UA, Accept: 'application/json' },
-        signal: AbortSignal.timeout(20000)
+        signal: sinalComLimite(20000)
       });
 
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -569,7 +627,7 @@ async function downloadWithMirror(video, kind, dir, bins) {
     'https://prexzyapis.com/download/ytdlv6?url=' + encodeURIComponent(source),
     {
       headers: { 'User-Agent': UA, Accept: 'application/json' },
-      signal: AbortSignal.timeout(90000)
+      signal: sinalComLimite(90000)
     }
   );
 
@@ -722,6 +780,11 @@ async function downloadFromSoundCloud(video, dir, bins) {
 async function downloadToFile(url, destination, headers = {}, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ATTEMPT_TIMEOUT_MS);
+  const cancelamento = sinalDaCorrida();
+  const aoCancelar = () => controller.abort();
+
+  if (cancelamento?.aborted) controller.abort();
+  else cancelamento?.addEventListener('abort', aoCancelar, { once: true });
 
   try {
     const response = await fetch(url, {
@@ -772,6 +835,7 @@ async function downloadToFile(url, destination, headers = {}, options = {}) {
     return destination;
   } finally {
     clearTimeout(timer);
+    cancelamento?.removeEventListener('abort', aoCancelar);
   }
 }
 
@@ -785,7 +849,7 @@ async function downloadWithFallbackApi(video, kind, dir) {
     body: JSON.stringify({
       url: `https://www.youtube.com/watch?v=${video.id}`
     }),
-    signal: AbortSignal.timeout(30000)
+    signal: sinalComLimite(30000)
   });
 
   if (!response.ok) throw new Error(`API reserva HTTP ${response.status}`);
@@ -821,7 +885,9 @@ async function downloadWithFallbackApi(video, kind, dir) {
 
 async function downloadWithYtdlCore(video, kind, dir) {
   const mod = await import('@distube/ytdl-core');
-  const ytdl = mod.default || mod;
+  const ytdl = [mod.default?.default, mod.default, mod].find(item => typeof item === 'function');
+
+  if (!ytdl) throw new Error('ytdl-core indisponível');
 
   const destination = path.join(dir, `${video.id}.mp4`);
 
@@ -839,6 +905,12 @@ async function downloadWithYtdlCore(video, kind, dir) {
     const timer = setTimeout(() => {
       stream.destroy(new Error('tempo esgotado'));
     }, ATTEMPT_TIMEOUT_MS);
+
+    sinalDaCorrida()?.addEventListener(
+      'abort',
+      () => stream.destroy(new Error('cancelado')),
+      { once: true }
+    );
 
     stream.on('error', error => {
       clearTimeout(timer);
@@ -871,10 +943,43 @@ async function downloadWithYtdlCore(video, kind, dir) {
 /* ---------------------------------------------------------- */
 
 async function toMp3(file, bins) {
-  if (file.toLowerCase().endsWith('.mp3')) return file;
+  const lower = file.toLowerCase();
+
+  if (lower.endsWith('.mp3')) return file;
   if (!bins.ffmpeg) return file;
 
-  const output = file.replace(/\.[^.]+$/, '') + '.mp3';
+  const base = file.replace(/\.[^.]+$/, '');
+
+  /*
+   * Áudio AAC (m4a/mp4): só reempacota, sem converter. Leva menos de
+   * um segundo e o WhatsApp toca normalmente.
+   */
+  if (lower.endsWith('.m4a') || lower.endsWith('.mp4')) {
+    const m4a = base + '.kyara.m4a';
+
+    try {
+      await run(
+        bins.ffmpeg,
+        [
+          '-y', '-loglevel', 'error',
+          '-i', file,
+          '-vn',
+          '-c:a', 'copy',
+          '-movflags', '+faststart',
+          m4a
+        ],
+        60000
+      );
+
+      if (fs.existsSync(m4a) && fs.statSync(m4a).size > 10 * 1024) {
+        return m4a;
+      }
+    } catch (error) {
+      if (error?.message === 'cancelado') throw error;
+    }
+  }
+
+  const output = base + '.mp3';
 
   try {
     await run(
@@ -894,13 +999,29 @@ async function toMp3(file, bins) {
     if (fs.existsSync(output) && fs.statSync(output).size > 10 * 1024) {
       return output;
     }
-  } catch {}
+  } catch (error) {
+    if (error?.message === 'cancelado') throw error;
+  }
 
   return file;
 }
 
 /**
- * Baixa a mídia tentando todos os métodos em ordem.
+ * Monta a ordem de largada: cada caminho entra na corrida alguns segundos
+ * depois do anterior. O SoundCloud (que pode trazer outra gravação da
+ * mesma música) só vale quando os caminhos do YouTube demoram demais.
+ */
+export function planejarCorrida(nomes, intervalo = INTERVALO_LARGADA_MS) {
+  return nomes.map((name, index) => ({
+    name,
+    inicio: index * intervalo,
+    /* Se o SoundCloud larga na frente, o YouTube já vinha falhando: não espera. */
+    reserva: name === 'soundcloud' && index > 0
+  }));
+}
+
+/**
+ * Baixa a mídia com os caminhos disputando uma corrida.
  *
  * @returns {Promise<{ file: string, dir: string, method: string }>}
  */
@@ -909,31 +1030,31 @@ export async function baixarMidiaYouTube(video, kind) {
 
   const bins = await ensureBinaries();
   const dir = makeTempDir();
+  const pasta = name => {
+    const sub = path.join(dir, name);
+
+    fs.mkdirSync(sub, { recursive: true });
+
+    return sub;
+  };
 
   const allMethods = [
-    ['yt-dlp', () => downloadWithYtDlp(video, kind, dir, bins)]
+    ['yt-dlp', () => downloadWithYtDlp(video, kind, pasta('yt-dlp'), bins)]
   ];
 
   if (kind === 'audio') {
-    allMethods.push([
-      'conversor',
-      () => downloadWithConverter(video, dir)
-    ]);
+    allMethods.push(
+      ['conversor', () => downloadWithConverter(video, pasta('conversor'))],
+      ['soundcloud', () => downloadFromSoundCloud(video, pasta('soundcloud'), bins)]
+    );
   }
 
   allMethods.push(
-    ['piped', () => downloadWithPiped(video, kind, dir)],
-    ['espelho', () => downloadWithMirror(video, kind, dir, bins)],
-    ['reserva', () => downloadWithFallbackApi(video, kind, dir)],
-    ['ytdl-core', () => downloadWithYtdlCore(video, kind, dir)]
+    ['piped', () => downloadWithPiped(video, kind, pasta('piped'))],
+    ['espelho', () => downloadWithMirror(video, kind, pasta('espelho'), bins)],
+    ['reserva', () => downloadWithFallbackApi(video, kind, pasta('reserva'))],
+    ['ytdl-core', () => downloadWithYtdlCore(video, kind, pasta('ytdl-core'))]
   );
-
-  if (kind === 'audio') {
-    allMethods.push([
-      'soundcloud',
-      () => downloadFromSoundCloud(video, dir, bins)
-    ]);
-  }
 
   const lembrado = lastGoodMethod[kind];
   const methods = ordenarMetodos(
@@ -941,27 +1062,99 @@ export async function baixarMidiaYouTube(video, kind) {
     lembrado && Date.now() < lembrado.until ? lembrado.name : null
   );
 
+  const funcoes = new Map(methods);
+  const plano = planejarCorrida(methods.map(([name]) => name));
   const errors = [];
+  const cancelar = new AbortController();
+  const inicio = Date.now();
 
-  for (const [name, fn] of methods) {
-    try {
-      clearDir(dir);
+  const vencedor = await new Promise(resolve => {
+    let decidido = false;
+    let rodando = 0;
+    let proximo = 0;
+    let reserva = null;
+    const timers = [];
 
-      let file = await fn();
+    const decidir = resultado => {
+      if (decidido) return;
 
-      if (kind === 'audio') file = await toMp3(file, bins);
+      decidido = true;
+      timers.forEach(clearTimeout);
+      resolve(resultado);
+    };
 
-      lastGoodMethod[kind] = { name, until: Date.now() + BLOCK_MEMORY_MS };
+    const conferirFim = () => {
+      if (decidido || rodando > 0 || proximo < plano.length) return;
 
-      return { file, dir, method: name };
-    } catch (error) {
-      errors.push(`${name}: ${error?.message || error}`);
+      decidir(reserva);
+    };
 
-      console.log(
-        `[KYARA PLAY] ⚠️ ${name} falhou:`,
-        error?.message || error
+    const largar = () => {
+      if (decidido || proximo >= plano.length) return;
+
+      const item = plano[proximo];
+      proximo += 1;
+      rodando += 1;
+
+      corrida.run({ signal: cancelar.signal }, async () => {
+        let file = await funcoes.get(item.name)();
+
+        if (kind === 'audio') file = await toMp3(file, bins);
+
+        return file;
+      }).then(
+        file => {
+          rodando -= 1;
+
+          const resultado = { file, dir, method: item.name };
+          const semYouTube = rodando === 0 && proximo >= plano.length;
+
+          /* A reserva espera um pouco pelos caminhos do próprio YouTube. */
+          if (item.reserva && !semYouTube && Date.now() - inicio < ESPERA_MAXIMA_YOUTUBE_MS) {
+            reserva = resultado;
+
+            timers.push(setTimeout(
+              () => decidir(resultado),
+              ESPERA_MAXIMA_YOUTUBE_MS - (Date.now() - inicio)
+            ));
+
+            return;
+          }
+
+          decidir(resultado);
+        },
+        error => {
+          rodando -= 1;
+
+          if (decidido) return;
+
+          errors.push(`${item.name}: ${error?.message || error}`);
+
+          console.log(
+            `[KYARA PLAY] ⚠️ ${item.name} falhou:`,
+            String(error?.message || error).slice(0, 200)
+          );
+
+          /* Um caminho falhou: o próximo larga na hora, sem esperar a vez. */
+          largar();
+          conferirFim();
+        }
       );
+    };
+
+    for (const item of plano) {
+      timers.push(setTimeout(() => {
+        if (plano.indexOf(item) >= proximo) largar();
+      }, item.inicio));
     }
+  });
+
+  cancelar.abort();
+
+  if (vencedor) {
+    lembrarMetodo(kind, vencedor.method);
+
+    return vencedor;
   }
 
   removeDir(dir);

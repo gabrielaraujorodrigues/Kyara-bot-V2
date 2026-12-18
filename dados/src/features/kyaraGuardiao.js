@@ -417,7 +417,7 @@ async function baixarMidia(midia, tipo) {
 
 let modeloPromise = null;
 
-async function carregarModelo() {
+export async function carregarModelo() {
   if (!modeloPromise) {
     modeloPromise = (async () => {
       const tf = await import('@tensorflow/tfjs');

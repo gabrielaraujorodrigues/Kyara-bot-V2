@@ -6045,7 +6045,8 @@ Código: *${roleCode}*`,
       try {
         const interacaoApagou = await handleKyaraInteracao({
           sock: nazu, info, from, sender, isGroup, isGroupAdmin, isBotAdmin, isOwner,
-          body, isCmd, pushname, botJids: [botNumber, botNumberLid].filter(Boolean)
+          body, isCmd, pushname, botJids: [botNumber, botNumberLid].filter(Boolean),
+          nomeDono: nomedono, nomeBot: nomebot
         });
         if (interacaoApagou) return;
       } catch (interacaoError) {
@@ -8956,7 +8957,7 @@ Entre em contato com o dono do bot:
 
     if (isCmd && ehComandoInteracao(command)) {
       try {
-        await handleComandoInteracao({ from, q, isGroup, isGroupAdmin, isOwner, reply });
+        await handleComandoInteracao({ command, from, q, isGroup, isGroupAdmin, isOwner, reply });
       } catch (interacaoCmdError) {
         console.error('[INTERAÇÃO]', interacaoCmdError?.stack || interacaoCmdError);
       }
