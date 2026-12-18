@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const raiz = dirname(fileURLToPath(import.meta.url));
-const precisaInstalar = ['baileys', 'pino', 'node-cron', 'axios'].some(
+const precisaInstalar = ['baileys', 'pino', 'node-cron', 'axios', '@tensorflow-models/coco-ssd'].some(
   (pkg) => !existsSync(join(raiz, 'node_modules', pkg, 'package.json'))
 );
 
