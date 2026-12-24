@@ -260,3 +260,9 @@ O Muse é cobrado por uso na sua conta da Meta. Sem chave, a Kyara continua com 
 ## Instalação
 
 Envie os arquivos, rode `npm install` (a biblioteca do WhatsApp foi atualizada) e reinicie o bot.
+
+## Atualizar pela hospedagem sem Git (enviar ZIP e extrair)
+
+1. Envie o ZIP do projeto para a hospedagem e extraia **por cima** da pasta antiga (não apague a pasta antes, para não perder a conexão do WhatsApp nem os dados dos grupos).
+2. Confira que `connect.js`, `package.json` e a pasta `dados` ficaram direto na pasta principal, e não dentro de uma subpasta. O ZIP baixado pelo botão **Download ZIP** do GitHub cria a subpasta `Kyara-bot-V2-main`: nesse caso mova o conteúdo dela para a pasta principal.
+3. Reinicie o bot. O `connect.js` da raiz confere sozinho se falta algum pacote ou se a biblioteca do WhatsApp instalada é mais antiga que a pedida, e roda o `npm install` antes de ligar.
