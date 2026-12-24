@@ -237,6 +237,26 @@ Tempos e quantidade de sorteados ficam em `REGRAS_DESAFIO`, em `dados/src/featur
 
 `dados/midias/menu.jpg` foi trocada pela arte nova (KYARA BOT V3).
 
+## 🔊 Figurinha com áudio (novidade do WhatsApp)
+
+Comando `/figaudio` (também `/figsom`, `/ssom`, `/saudio`):
+
+- Responda a um **vídeo** com `/figaudio` → figurinha animada com o som do vídeo (os primeiros 5 segundos).
+- Responda a um **áudio** mandando uma foto com `/figaudio` na legenda → figurinha com aquele áudio.
+- Responda a uma **foto** ou **figurinha** com `/figaudio` e depois mande ou grave o áudio em até 2 minutos (até 10 segundos de som).
+
+Para isso a biblioteca do WhatsApp do bot (`baileys`) foi atualizada de `7.0.0-rc14` para `7.3.0`, a primeira versão que envia figurinha com som. **Se o bot tiver problema para conectar depois da atualização**, volte para a versão anterior com `npm install baileys@7.0.0-rc14` e reinicie: tudo continua funcionando, menos o `/figaudio`, que avisa que precisa da versão nova.
+
+## Muse (IA da Meta) na conversa
+
+O bot já vem apontado para o Muse (`muse-spark-1.3`). Falta só a chave, que é da sua conta:
+
+1. Entre em https://dev.meta.ai, abra a aba de chaves e crie uma (ela começa com `LLM_`).
+2. Cole a chave em `"apiKey"`, no arquivo `dados/config/ia-conversa.json` da hospedagem (ou crie a variável de ambiente `MODEL_API_KEY`). **Não coloque a chave no GitHub**: o repositório é público.
+3. Reinicie o bot.
+
+O Muse é cobrado por uso na sua conta da Meta. Sem chave, a Kyara continua com a IA gratuita (1 resposta a cada 45 segundos).
+
 ## Instalação
 
-Envie os arquivos e reinicie o bot. Não há pacote novo para instalar.
+Envie os arquivos, rode `npm install` (a biblioteca do WhatsApp foi atualizada) e reinicie o bot.

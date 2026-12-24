@@ -30,14 +30,14 @@ function ehWebpAnimado(buf) {
 }
 
 // Converte com o ffmpeg um arquivo de entrada em figurinha webp (512x512, fundo transparente).
-function ffmpegParaWebp(entrada, saida, { animado, qualidade, lado = 512, fps = 15 }) {
+function ffmpegParaWebp(entrada, saida, { animado, qualidade, lado = 512, fps = 15, duracao = 9.9 }) {
   const filtro = `scale=${lado}:${lado}:force_original_aspect_ratio=decrease,` +
     `pad=${lado}:${lado}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba` + (animado ? `,fps=${fps}` : '');
   // Observação: a opção antiga "-vsync" foi removida do ffmpeg novo e
   // derrubava a figurinha de vídeo. O filtro fps já cuida dos quadros.
   const opcoes = ['-vf', filtro, '-c:v', 'libwebp', '-lossless', '0', '-compression_level', '6',
     '-q:v', String(qualidade), '-an'];
-  if (animado) opcoes.push('-loop', '0', '-t', '9.9');
+  if (animado) opcoes.push('-loop', '0', '-t', String(duracao));
   else opcoes.push('-frames:v', '1');
   return new Promise((resolve, reject) => {
     ffmpeg(entrada).outputOptions(opcoes).format('webp').on('error', reject).on('end', resolve).save(saida);
@@ -78,7 +78,7 @@ function detectImageExtension(buf) {
 }
 
 // Converter para WebP (sempre .mp4 para vídeo)
-async function convertToWebp(mediaBuffer, isVideo = false, forceSquare = false) {
+async function convertToWebp(mediaBuffer, isVideo = false, forceSquare = false, duracao = 9.9) {
 
   if (
     !Buffer.isBuffer(mediaBuffer) ||
@@ -173,7 +173,7 @@ async function convertToWebp(mediaBuffer, isVideo = false, forceSquare = false) 
     for (const t of tentativas) {
       const tmpOut = generateTempFileName('webp');
       try {
-        await ffmpegParaWebp(tmpIn, tmpOut, { animado: true, ...t });
+        await ffmpegParaWebp(tmpIn, tmpOut, { animado: true, duracao, ...t });
         outBuffer = await fs.readFile(tmpOut);
       } finally {
         await fs.unlink(tmpOut).catch(() => {});
@@ -262,4 +262,15 @@ const sendSticker = async (nazu, jid, {
   return webpBuffer;
 };
 
-export { sendSticker };
+/**
+ * Cria a figurinha (webp com nome do pacote e autor) sem enviar.
+ * `duracao` limita a figurinha animada, em segundos.
+ */
+const criarFigurinha = async (input, { type = 'image', packname = '', author = '', duracao = 9.9 } = {}) => {
+  const buffer = await resolveInputToBuffer(input);
+  if (!buffer || buffer.length < 10) throw new Error('Buffer inválido/vazio');
+  const webpBuffer = await convertToWebp(buffer, type === 'video', true, duracao);
+  return packname || author ? writeExif(webpBuffer, { packname, author }) : webpBuffer;
+};
+
+export { sendSticker, criarFigurinha };

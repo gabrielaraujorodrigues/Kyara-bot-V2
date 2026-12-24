@@ -1,5 +1,5 @@
 {
   "apiKey": "",
-  "baseUrl": "https://api.groq.com/openai/v1",
-  "model": ""
+  "baseUrl": "https://api.meta.ai/v1",
+  "model": "muse-spark-1.3"
 }

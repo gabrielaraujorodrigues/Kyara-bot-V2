@@ -202,3 +202,35 @@ test('quem perde mas é o criador do grupo não é removido', async () => {
   assert.match(textos(), /imortal/);
   assert.deepEqual(removidos, []);
 });
+
+/* ───────────── Figurinha com áudio e Muse ───────────── */
+import { ehComandoFigAudio, escolherMidias, limiteDeSom } from '../features/kyaraFigAudio.js';
+import { montarConfigIA, MUSE_URL, MUSE_MODELO } from '../features/kyaraConversa.js';
+
+test('figurinha com áudio: acha o que vira figurinha e de onde vem o som', () => {
+  assert.equal(ehComandoFigAudio('figaudio'), true);
+  assert.equal(ehComandoFigAudio('sticker'), false);
+  // Respondendo a um vídeo: o som é o do próprio vídeo.
+  const video = escolherMidias({ extendedTextMessage: { text: '/figaudio', contextInfo: { quotedMessage: { videoMessage: {} } } } });
+  assert.deepEqual([video.visual.tipo, video.audio.tipo], ['video', 'video']);
+  // Foto com o comando na legenda, respondendo a um áudio.
+  const foto = escolherMidias({ imageMessage: { caption: '/figaudio', contextInfo: { quotedMessage: { audioMessage: {} } } } });
+  assert.deepEqual([foto.visual.tipo, foto.audio.tipo], ['image', 'audio']);
+  // Só a foto: falta o áudio, que a pessoa manda depois.
+  const soFoto = escolherMidias({ imageMessage: { caption: '/figaudio' } });
+  assert.equal(soFoto.visual.tipo, 'image');
+  assert.equal(soFoto.audio, null);
+  assert.equal(escolherMidias({ conversation: '/figaudio' }).visual, null);
+  // Limites do WhatsApp: 10 segundos na figurinha parada e 5 na animada.
+  assert.equal(limiteDeSom(false), 10);
+  assert.equal(limiteDeSom(true), 5);
+});
+
+test('com a chave do Muse, a conversa usa o Muse sozinha', () => {
+  assert.deepEqual(montarConfigIA({ apiKey: 'LLM_123_abc' }), { apiKey: 'LLM_123_abc', baseUrl: MUSE_URL, model: MUSE_MODELO, ehMuse: true });
+  assert.equal(montarConfigIA({ apiKey: '', baseUrl: MUSE_URL, model: MUSE_MODELO }).apiKey, ''); // sem chave: usa a IA gratuita
+  assert.equal(montarConfigIA({}, { MODEL_API_KEY: 'LLM_9_x' }).ehMuse, true);
+  const groq = montarConfigIA({ apiKey: 'gsk_abc' });
+  assert.equal(groq.baseUrl, 'https://api.groq.com/openai/v1');
+  assert.equal(groq.ehMuse, false);
+});

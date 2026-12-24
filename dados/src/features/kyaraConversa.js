@@ -9,6 +9,8 @@
 //       { "apiKey": "SUA_CHAVE", "baseUrl": "https://api.groq.com/openai/v1", "model": "" }
 //     ou nas variáveis KYARA_IA_KEY / KYARA_IA_URL / KYARA_IA_MODEL.
 //     Serve qualquer serviço compatível com a OpenAI (Groq, Gemini, OpenAI...).
+//     Para usar o Muse (Meta): crie a chave em https://dev.meta.ai e coloque em
+//     "apiKey". O endereço e o modelo do Muse já vêm preenchidos.
 //  2. IA pública sem chave (limitada a 1 resposta a cada 45 segundos). As
 //     perguntas entram em uma fila curta e esperam a vez, em vez de receber
 //     uma frase pronta repetida.
@@ -26,14 +28,26 @@ export const CONVERSA_ATIVA_MS = 2 * 60 * 1000; // a conversa segue por 2 minuto
 const MAX_HISTORICO = 8;
 const MAX_RESPOSTA = 220;
 
+export const MUSE_URL = 'https://api.meta.ai/v1';
+export const MUSE_MODELO = 'muse-spark-1.3';
+
+/** Regra pura: monta a configuração da IA a partir do arquivo e das variáveis de ambiente. */
+export function montarConfigIA(arquivo = {}, env = {}) {
+  const apiKey = String(env.KYARA_IA_KEY || env.MODEL_API_KEY || arquivo.apiKey || '').trim();
+  let baseUrl = String(env.KYARA_IA_URL || arquivo.baseUrl || '').trim().replace(/\/+$/, '');
+  let model = String(env.KYARA_IA_MODEL || arquivo.model || '').trim();
+  // Chave do Muse (Meta) começa com "LLM_": usa o endereço e o modelo do Muse sozinho.
+  const chaveDoMuse = /^LLM_/.test(apiKey);
+  if (!baseUrl) baseUrl = chaveDoMuse ? MUSE_URL : 'https://api.groq.com/openai/v1';
+  const ehMuse = /api\.meta\.ai/i.test(baseUrl);
+  if (!model && ehMuse) model = MUSE_MODELO;
+  return { apiKey, baseUrl, model, ehMuse };
+}
+
 function lerConfigIA() {
   let arquivo = {};
   try { arquivo = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')); } catch {}
-  return {
-    apiKey: String(process.env.KYARA_IA_KEY || arquivo.apiKey || '').trim(),
-    baseUrl: String(process.env.KYARA_IA_URL || arquivo.baseUrl || 'https://api.groq.com/openai/v1').trim().replace(/\/+$/, ''),
-    model: String(process.env.KYARA_IA_MODEL || arquivo.model || '').trim()
-  };
+  return montarConfigIA(arquivo, process.env);
 }
 
 /* ───────────────────────────── Regras puras ───────────────────────────── */
@@ -191,7 +205,7 @@ async function escolherModelo(cfg) {
   if (!resposta.ok) throw new Error(`lista de modelos: HTTP ${resposta.status}`);
   const ids = ((await resposta.json())?.data || []).map((m) => String(m.id || '')).filter(Boolean)
     .filter((id) => !/whisper|tts|embed|guard|moderation|image|audio|speech|rerank|vision-preview|realtime|transcribe/i.test(id));
-  const preferidos = [/llama-3\.3-70b/i, /llama.*70b/i, /gemini.*flash/i, /gpt-4o-mini/i, /mini/i, /flash/i, /llama/i, /gpt/i, /gemini/i];
+  const preferidos = [/muse-spark/i, /muse/i, /llama-3\.3-70b/i, /llama.*70b/i, /gemini.*flash/i, /gpt-4o-mini/i, /mini/i, /flash/i, /llama/i, /gpt/i, /gemini/i];
   for (const regra of preferidos) {
     const achado = ids.find((id) => regra.test(id));
     if (achado) return achado;
@@ -203,11 +217,19 @@ async function escolherModelo(cfg) {
 async function iaComChave(mensagens) {
   const cfg = lerConfigIA();
   if (!cfg.apiKey) throw new Error('sem chave configurada');
-  const corpo = (model) => ({ model, messages: mensagens, max_tokens: 160, temperature: 0.8 });
+  // O Muse pensa antes de responder: pede o mínimo de raciocínio, para a resposta sair rápida,
+  // e não limita o tamanho por aqui (o limite cortaria a resposta no meio do raciocínio).
+  const corpo = (model) => (cfg.ehMuse
+    ? { model, messages: mensagens, reasoning_effort: 'minimal' }
+    : { model, messages: mensagens, max_tokens: 160, temperature: 0.8 });
   let modelo = cfg.model || modeloEscolhido || (modeloEscolhido = await escolherModelo(cfg));
   try {
-    return await pedir(`${cfg.baseUrl}/chat/completions`, corpo(modelo), cfg.apiKey, 25000);
+    return await pedir(`${cfg.baseUrl}/chat/completions`, corpo(modelo), cfg.apiKey, cfg.ehMuse ? 40000 : 25000);
   } catch (erro) {
+    if (cfg.ehMuse && erro.status === 400) {
+      // Se o Muse recusar algum ajuste, tenta só com o básico.
+      return pedir(`${cfg.baseUrl}/chat/completions`, { model: modelo, messages: mensagens }, cfg.apiKey, 40000);
+    }
     // Modelo configurado saiu do ar: escolhe outro e tenta mais uma vez.
     if (![400, 404].includes(erro.status)) throw erro;
     modelo = modeloEscolhido = await escolherModelo(cfg);

@@ -173,6 +173,11 @@ import {
   handleComandoDesafioMortal,
   ehComandoDesafioMortal
 } from './features/kyaraDesafioMortal.js';
+import {
+  handleFigAudioMensagem,
+  handleComandoFigAudio,
+  ehComandoFigAudio
+} from './features/kyaraFigAudio.js';
 import { ensureBinaries } from './utils/binarios.js';
 
 // Garante yt-dlp/ffmpeg em segundo plano assim que o bot sobe.
@@ -3139,6 +3144,9 @@ const body = getMessageText(info.message) || info?.text || '';
         console.error('[APRESENTAÇÃO]', apresentacaoError?.stack || apresentacaoError);
       }
     }
+    // 🔊 KYARA FIGURINHA COM ÁUDIO — recebe o áudio de quem está criando a figurinha
+    handleFigAudioMensagem({ sock: nazu, info, from, sender })
+      .catch((figAudioError) => console.error('[FIGURINHA COM ÁUDIO]', figAudioError?.stack || figAudioError));
     // ☠️ KYARA DESAFIO MORTAL — lê "entrar", "aceito" e as respostas das rodadas
     if (isGroup) {
       handleDesafioMortalMensagem({ sock: nazu, info, from, sender, isGroup, body })
@@ -8963,6 +8971,16 @@ Entre em contato com o dono do bot:
         await handleComandoApresentacao({ from, q, isGroup, isGroupAdmin, isOwner, reply });
       } catch (apresentacaoCmdError) {
         console.error('[APRESENTAÇÃO]', apresentacaoCmdError?.stack || apresentacaoCmdError);
+      }
+      return;
+    }
+
+    if (isCmd && ehComandoFigAudio(command)) {
+      try {
+        await handleComandoFigAudio({ sock: nazu, info, from, sender, reply, prefix, pushname, nomebot });
+      } catch (figAudioCmdError) {
+        console.error('[FIGURINHA COM ÁUDIO]', figAudioCmdError?.stack || figAudioCmdError);
+        await reply('❌ Não consegui criar a figurinha com áudio. Tente de novo com outra mídia.');
       }
       return;
     }
