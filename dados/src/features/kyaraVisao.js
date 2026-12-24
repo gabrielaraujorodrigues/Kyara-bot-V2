@@ -7,7 +7,7 @@
 import { carregarModelo } from './kyaraGuardiao.js';
 
 // Limites (0 a 1). Aumente "desenho" se fotos reais com filtro forem barradas.
-export const LIMITES_FOTO = { desenho: 0.65, pessoa: 0.5 };
+export const LIMITES_FOTO = { desenho: 0.65, pessoa: 0.35 };
 
 /** Regra pura: decide o tipo da foto a partir das notas dos detectores. */
 export function decidirTipoFoto({ notas, pessoa = 0, detectorDePessoa = true }, limites = LIMITES_FOTO) {

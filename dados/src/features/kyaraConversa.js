@@ -9,7 +9,9 @@
 //       { "apiKey": "SUA_CHAVE", "baseUrl": "https://api.groq.com/openai/v1", "model": "" }
 //     ou nas variáveis KYARA_IA_KEY / KYARA_IA_URL / KYARA_IA_MODEL.
 //     Serve qualquer serviço compatível com a OpenAI (Groq, Gemini, OpenAI...).
-//  2. IA pública sem chave (limitada a 1 resposta a cada 45 segundos).
+//  2. IA pública sem chave (limitada a 1 resposta a cada 45 segundos). As
+//     perguntas entram em uma fila curta e esperam a vez, em vez de receber
+//     uma frase pronta repetida.
 //  3. IA local do bot (llama, porta 8080), se estiver ligada.
 //  4. Respostas prontas simples, para a Kyara nunca ficar muda.
 
@@ -22,7 +24,7 @@ const CONFIG_FILE = path.resolve(__dirname, '..', '..', 'config', 'ia-conversa.j
 
 export const CONVERSA_ATIVA_MS = 2 * 60 * 1000; // a conversa segue por 2 minutos após a última resposta
 const MAX_HISTORICO = 8;
-const MAX_RESPOSTA = 320;
+const MAX_RESPOSTA = 220;
 
 function lerConfigIA() {
   let arquivo = {};
@@ -42,10 +44,12 @@ export function chamouKyara(texto) {
 }
 
 /** A Kyara deve responder a esta mensagem? */
-export function deveConversar({ texto, falouComBot = false, ultimaResposta = 0, agora = Date.now() }) {
+export function deveConversar({ texto, falouComBot = false, falouComOutro = false, ultimaResposta = 0, agora = Date.now() }) {
   const t = String(texto || '').trim();
   if (t.length < 2 || t.length > 600) return false;
   if (falouComBot || chamouKyara(t)) return true;
+  // Respondendo ou marcando outra pessoa: a conversa não é com a Kyara.
+  if (falouComOutro) return false;
   return !!ultimaResposta && agora - ultimaResposta < CONVERSA_ATIVA_MS;
 }
 
@@ -68,31 +72,93 @@ export function limparParaFala(texto, limite = MAX_RESPOSTA) {
   return t;
 }
 
-/** Resposta pronta, usada só quando nenhuma IA respondeu. */
-export function respostaPronta(texto, nome = '') {
+const sortear = (lista, evitar) => {
+  const opcoes = lista.filter((x) => x !== evitar);
+  return (opcoes.length ? opcoes : lista)[Math.floor(Math.random() * (opcoes.length || lista.length))];
+};
+
+/**
+ * Resposta pronta, usada só quando nenhuma IA respondeu.
+ * `evitar` é a última frase pronta dita nessa conversa, para não repetir.
+ */
+export function respostaPronta(texto, nome = '', evitar = '') {
   const t = String(texto || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const n = nome ? `, ${nome}` : '';
-  if (/tudo bem|como (voce|vc|ce) (esta|ta)|ta bem|esta bem|como vai|td bem/.test(t)) return `Tô bem${n}! E você, como está?`;
-  if (/bom dia/.test(t)) return `Bom dia${n}! Dormiu bem?`;
-  if (/boa tarde/.test(t)) return `Boa tarde${n}! Como está o seu dia?`;
-  if (/boa noite/.test(t)) return `Boa noite${n}! Como foi o seu dia?`;
-  if (/obrigad|valeu|vlw/.test(t)) return `De nada${n}! Pode contar comigo.`;
+  const escolher = (lista) => sortear(lista, evitar);
+  if (/tudo bem|como (voce|vc|ce) (esta|ta)|ta bem|esta bem|como vai|td bem/.test(t)) {
+    return escolher([`Tô bem${n}! E você, como está?`, `Tô ótima${n}! E aí, como você tá?`, `Tudo certo por aqui${n}. E contigo?`]);
+  }
+  if (/bom dia/.test(t)) return escolher([`Bom dia${n}! Dormiu bem?`, `Bom dia${n}! Já tomou café?`, `Bom diaaa${n}! Pronto pra hoje?`]);
+  if (/boa tarde/.test(t)) return escolher([`Boa tarde${n}! Como está o seu dia?`, `Boa tarde${n}! Já almoçou?`]);
+  if (/boa noite/.test(t)) return escolher([`Boa noite${n}! Como foi o seu dia?`, `Boa noite${n}! Vai dormir cedo hoje?`]);
+  if (/obrigad|valeu|vlw/.test(t)) return escolher([`De nada${n}! Pode contar comigo.`, `Imagina${n}! Tô aqui pra isso.`]);
   if (/quem (e|eh) (voce|vc)|seu nome|como (voce|vc) se chama/.test(t)) return 'Eu sou a Kyara, a guardiã aqui do grupo.';
-  if (/\b(oi|ola|oie|opa|eai|e ai|salve|hey)\b/.test(t)) return `Oi${n}! Tudo bem com você?`;
-  if (/\?\s*$/.test(String(texto || ''))) return `Boa pergunta${n}. Agora minha cabeça está lenta, me pergunta de novo daqui a pouquinho.`;
-  return `Tô te ouvindo${n}. Me conta mais.`;
+  if (/\b(oi|ola|oie|opa|eai|e ai|salve|hey)\b/.test(t)) {
+    return escolher([`Oi${n}! Tudo bem com você?`, `Oie${n}! Como você tá?`, `E aí${n}! Qual é a boa de hoje?`]);
+  }
+  if (/\?\s*$/.test(String(texto || ''))) {
+    return escolher([
+      `Boa pergunta${n}. Agora minha cabeça está lenta, me pergunta de novo daqui a pouquinho.`,
+      `Deixa eu pensar nisso${n}, me chama de novo em um minutinho.`,
+      `Hum, essa me pegou${n}. Me dá um minuto e pergunta de novo.`
+    ]);
+  }
+  return escolher([`Tô te ouvindo${n}. Me conta mais.`, `Sério${n}? Continua, quero saber.`, `Entendi${n}. E aí, o que aconteceu depois?`, `Hum, interessante${n}. Fala mais.`]);
 }
 
-function montarSistema({ nome, ehDono, nomeDono, nomeBot }) {
+/* ───────────────────── Memória do que o grupo está falando ───────────────────── */
+
+const MAX_MEMORIA_GRUPO = 14;
+const memoriaDosGrupos = new Map(); // grupo → [{ nome, texto, quando }]
+
+/** Guarda as últimas mensagens do grupo, para a Kyara entender o assunto. */
+export function lembrarMensagem(grupo, nome, texto, quando = Date.now()) {
+  const t = String(texto || '').replace(/\s+/g, ' ').trim();
+  if (!grupo || t.length < 2) return;
+  if (!memoriaDosGrupos.has(grupo)) {
+    if (memoriaDosGrupos.size > 200) memoriaDosGrupos.delete(memoriaDosGrupos.keys().next().value);
+    memoriaDosGrupos.set(grupo, []);
+  }
+  const lista = memoriaDosGrupos.get(grupo);
+  lista.push({ nome: String(nome || 'Alguém').slice(0, 20), texto: t.slice(0, 160), quando });
+  if (lista.length > MAX_MEMORIA_GRUPO) lista.splice(0, lista.length - MAX_MEMORIA_GRUPO);
+}
+
+/** As últimas mensagens do grupo (dos últimos 20 minutos), prontas para o prompt. */
+export function contextoDoGrupo(grupo, agora = Date.now()) {
+  return (memoriaDosGrupos.get(grupo) || [])
+    .filter((m) => agora - m.quando < 20 * 60 * 1000)
+    .map((m) => `${m.nome}: ${m.texto}`)
+    .join('\n');
+}
+
+/** Quantas mensagens o grupo trocou nos últimos `janelaMs`. */
+export function movimentoDoGrupo(grupo, janelaMs = 5 * 60 * 1000, agora = Date.now()) {
+  return (memoriaDosGrupos.get(grupo) || []).filter((m) => agora - m.quando < janelaMs).length;
+}
+
+function agoraNoBrasil() {
+  return new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', weekday: 'long', hour: '2-digit', minute: '2-digit' });
+}
+
+const PERSONA = (nomeBot) => [
+  `Você é ${nomeBot || 'Kyara'}, uma garota brasileira de 19 anos, estilo anime, divertida, debochada na medida, carinhosa e muito à vontade. Você é membro e guardiã de um grupo de WhatsApp.`,
+  'Fale como gente de verdade fala no zap: português do Brasil informal, gírias leves, opinião própria, humor. Nunca soe como atendente ou robô.',
+  'Reaja ao que a pessoa disse de verdade: responda a pergunta, comente o assunto, zoe de leve ou dê sua opinião. Nunca responda com frase genérica e nunca repita uma resposta que você já deu.',
+  'Sua resposta vai virar ÁUDIO: no máximo duas frases curtas, sem emojis, sem listas, sem asteriscos e sem links.',
+  'Não diga que é uma IA nem fale de modelo, servidor ou programação. Só devolva uma pergunta quando fizer sentido para a conversa.'
+].join('\n');
+
+function montarSistema({ nome, ehDono, nomeDono, nomeBot, grupo }) {
+  const contexto = grupo ? contextoDoGrupo(grupo) : '';
   return [
-    `Você é ${nomeBot || 'Kyara'}, uma garota de anime divertida, carinhosa e brincalhona que cuida de um grupo de WhatsApp.`,
-    'Responda sempre em português do Brasil, de forma natural, como em uma conversa falada.',
-    'Sua resposta vai virar ÁUDIO: use no máximo duas frases curtas, sem emojis, sem listas, sem asteriscos e sem links.',
-    'Não diga que é uma IA nem fale de modelo, servidor ou programação. Termine, quando fizer sentido, devolvendo uma pergunta para a conversa continuar.',
+    PERSONA(nomeBot),
+    `Agora é ${agoraNoBrasil()} (horário de Brasília).`,
     ehDono
       ? `Você está falando com o seu dono${nomeDono ? `, ${nomeDono}` : ''}. Trate com carinho e respeito especial.`
-      : `Você está falando com ${nome || 'um membro do grupo'}.${nomeDono ? ` O seu dono é ${nomeDono}.` : ''}`
-  ].join('\n');
+      : `Você está falando com ${nome || 'um membro do grupo'}.${nomeDono ? ` O seu dono é ${nomeDono}.` : ''}`,
+    contexto ? `Últimas mensagens do grupo (para você entender o assunto):\n${contexto}` : ''
+  ].filter(Boolean).join('\n');
 }
 
 /* ───────────────────────────── IA ───────────────────────────── */
@@ -150,10 +216,30 @@ async function iaComChave(mensagens) {
 }
 
 let publicaLiberadaEm = 0;
+let filaPublica = Promise.resolve();
+let naFilaPublica = 0;
+const MAX_FILA_PUBLICA = 3;
+const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// A IA pública só aceita 1 pergunta a cada 45 segundos. Em vez de desistir
+// (e mandar frase pronta), a pergunta espera a vez em uma fila curta.
 async function iaPublica(mensagens) {
-  if (Date.now() < publicaLiberadaEm) throw new Error('IA pública em intervalo');
-  publicaLiberadaEm = Date.now() + 46000; // limite do serviço: 1 resposta a cada 45 segundos
-  return pedir('https://text.pollinations.ai/openai', { model: 'openai-fast', messages: mensagens }, '', 25000);
+  if (naFilaPublica >= MAX_FILA_PUBLICA) throw new Error('IA pública ocupada');
+  naFilaPublica += 1;
+  const vez = filaPublica.then(async () => {
+    const espera = publicaLiberadaEm - Date.now();
+    if (espera > 0) await esperar(espera);
+    publicaLiberadaEm = Date.now() + 46000;
+    try {
+      return await pedir('https://text.pollinations.ai/openai', { model: 'openai-fast', messages: mensagens }, '', 30000);
+    } catch (erro) {
+      const segundos = Number(/retry after (\d+)s/i.exec(String(erro?.message || ''))?.[1] || 0);
+      if (segundos) publicaLiberadaEm = Date.now() + (segundos + 1) * 1000;
+      throw erro;
+    }
+  });
+  filaPublica = vez.catch(() => {});
+  try { return await vez; } finally { naFilaPublica -= 1; }
 }
 
 async function iaLocal(mensagens) {
@@ -162,18 +248,19 @@ async function iaLocal(mensagens) {
 }
 
 /** Pede a resposta para as IAs, em ordem. Devolve { texto, origem }. */
-export async function responderComIA(mensagens, textoUsuario, nome) {
+export async function responderComIA(mensagens, textoUsuario, nome, evitar = '') {
   for (const [origem, ia] of [['chave', iaComChave], ['publica', iaPublica], ['local', iaLocal]]) {
     try {
       const texto = limparParaFala(await ia(mensagens));
-      if (texto) return { texto, origem };
+      // Resposta igual à anterior não serve: tenta a próxima IA.
+      if (texto && texto !== evitar) return { texto, origem };
     } catch (erro) {
       if (origem === 'chave' && !/sem chave/.test(erro.message)) {
         console.warn('[CONVERSA] IA com chave falhou:', String(erro.message).slice(0, 160));
       }
     }
   }
-  return { texto: respostaPronta(textoUsuario, nome), origem: 'pronta' };
+  return { texto: respostaPronta(textoUsuario, nome, evitar), origem: 'pronta' };
 }
 
 /* ───────────────────────────── Conversa ───────────────────────────── */
@@ -195,9 +282,12 @@ export function ultimaRespostaPara(grupo, pessoa) {
 
 /**
  * Responde em áudio. `gerarVoz(texto)` devolve o áudio em ogg/opus.
+ * `chamouDireto` diz se a pessoa falou com a Kyara (nome, marcação ou resposta).
+ * Quando nenhuma IA responde e a pessoa não chamou direto, a Kyara fica
+ * quieta, em vez de mandar frase pronta repetida.
  * Devolve true quando respondeu.
  */
-export async function conversarEmAudio({ sock, info, grupo, pessoa, texto, nome, ehDono, nomeDono, nomeBot, gerarVoz }) {
+export async function conversarEmAudio({ sock, info, grupo, pessoa, texto, nome, ehDono, nomeDono, nomeBot, gerarVoz, chamouDireto = true }) {
   const c = conversaDe(`${grupo}:${pessoa}`);
   if (c.ocupado) return false;
   c.ocupado = true;
@@ -205,16 +295,19 @@ export async function conversarEmAudio({ sock, info, grupo, pessoa, texto, nome,
     if (Date.now() - c.ultimaResposta > 15 * 60 * 1000) c.historico = [];
     const pergunta = String(texto).trim().slice(0, 600);
     const mensagens = [
-      { role: 'system', content: montarSistema({ nome, ehDono, nomeDono, nomeBot }) },
+      { role: 'system', content: montarSistema({ nome, ehDono, nomeDono, nomeBot, grupo }) },
       ...c.historico,
       { role: 'user', content: pergunta }
     ];
     sock.sendPresenceUpdate?.('recording', grupo).catch?.(() => {});
-    const { texto: resposta, origem } = await responderComIA(mensagens, pergunta, nome);
+    const { texto: resposta, origem } = await responderComIA(mensagens, pergunta, nome, c.ultimaFala || '');
+    if (origem === 'pronta' && !chamouDireto) return false;
 
     c.historico.push({ role: 'user', content: pergunta }, { role: 'assistant', content: resposta });
     c.historico = c.historico.slice(-MAX_HISTORICO);
     c.ultimaResposta = Date.now();
+    c.ultimaFala = resposta;
+    lembrarMensagem(grupo, nomeBot || 'Kyara', resposta);
 
     try {
       const audio = await gerarVoz(resposta);
@@ -233,4 +326,18 @@ export async function conversarEmAudio({ sock, info, grupo, pessoa, texto, nome,
     c.ocupado = false;
     sock.sendPresenceUpdate?.('paused', grupo).catch?.(() => {});
   }
+}
+
+/**
+ * Pede para a IA uma fala livre da Kyara (chamar o grupo parado, comentar o
+ * assunto do grupo). Devolve o texto, ou null quando nenhuma IA respondeu.
+ */
+export async function gerarFalaLivre({ instrucao, grupo, nomeBot, evitar = '' }) {
+  const contexto = grupo ? contextoDoGrupo(grupo) : '';
+  const mensagens = [
+    { role: 'system', content: `${PERSONA(nomeBot)}\nAgora é ${agoraNoBrasil()} (horário de Brasília).` },
+    { role: 'user', content: `${contexto ? `Últimas mensagens do grupo:\n${contexto}\n\n` : ''}${instrucao}` }
+  ];
+  const { texto, origem } = await responderComIA(mensagens, '', '', evitar);
+  return origem === 'pronta' ? null : texto;
 }

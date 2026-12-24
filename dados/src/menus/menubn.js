@@ -37,6 +37,7 @@ ${middleBorder}${menuItemIcon}${prefix}batalhanaval @usuario
 ${middleBorder}${menuItemIcon}${prefix}stop
 ${middleBorder}${menuItemIcon}${prefix}anagrama
 ${middleBorder}${menuItemIcon}${prefix}dueloquiz @usuario [número]
+${middleBorder}${menuItemIcon}${prefix}desafiomortal @usuario
 ${middleBorder}${menuItemIcon}${prefix}cacapalavras [dificuldade]
 ${middleBorder}${menuItemIcon}${prefix}jogodavelha
 ${middleBorder}${menuItemIcon}${prefix}eununca

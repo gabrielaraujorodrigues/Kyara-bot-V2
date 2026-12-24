@@ -173,3 +173,70 @@ Serve qualquer serviço compatível com a OpenAI (Groq tem plano gratuito). Com 
 ## Instalação
 
 Envie os arquivos, rode `npm install` (há um pacote novo: `@tensorflow-models/coco-ssd`) e reinicie o bot.
+
+---
+
+# 🌸 Atualização: figurinhas, conversa, TikTok, sextou e desafio mortal
+
+## Figurinhas
+
+**O que estava errado:** a figurinha de vídeo (e o `/attp`) usava uma opção do conversor de vídeo que não existe mais nas versões novas, então o comando sempre dava erro. Em hospedagens sem o conversor instalado, a figurinha também falhava.
+
+**Como ficou:** `/s`, `/sticker`, `/fig`, `/st`, `/stk` fazem figurinha normal (de foto) e figurinha animada (de vídeo ou GIF de até 9,9 segundos). O bot usa o conversor que ele mesmo instala, vai reduzindo a qualidade até caber no limite do WhatsApp e, se o conversor de imagem falhar, usa o de vídeo no lugar. O `/attp` voltou a sair animado.
+
+## Apresentação com foto normal
+
+Foto normal + **nome, idade e cidade** (na legenda ou em outra mensagem) conclui a apresentação: a Kyara reage com ✅ e confirma. Duas mudanças para isso funcionar sempre:
+
+- a conferência agora acontece antes de qualquer outro filtro do bot (antes, alguns filtros podiam pular a mensagem);
+- o detector de pessoa ficou menos rígido (`LIMITES_FOTO.pessoa` em `dados/src/features/kyaraVisao.js` foi de 0.5 para 0.35), para não recusar foto de verdade tirada de longe ou no espelho.
+
+A foto em visualização única continua valendo sozinha.
+
+## Conversa do grupo
+
+**O que estava errado:** a IA gratuita só aceita 1 pergunta a cada 45 segundos. Todas as outras recebiam a mesma frase pronta ("Tô te ouvindo. Me conta mais."), por isso os áudios repetidos.
+
+**Como ficou:**
+
+- As perguntas esperam a vez em uma fila curta, em vez de receber frase pronta.
+- A Kyara lê as últimas mensagens do grupo para entender o assunto e responde como uma pessoa do grupo.
+- Ela não repete a resposta anterior e não se mete quando a pessoa está respondendo ou marcando outra pessoa.
+- Quando o grupo está animado, ela entra sozinha na conversa de vez em quando (no máximo 1 vez a cada 40 minutos).
+- O chamado de grupo parado agora é uma frase nova a cada vez (criada pela IA) ou, sem IA, uma de 10 frases sem repetir as últimas.
+
+**Para a conversa ficar rápida e sem fila, coloque uma chave de IA** em `dados/config/ia-conversa.json` (a da Groq é gratuita). Sem chave, cada resposta pode demorar até 45 segundos quando várias pessoas falam ao mesmo tempo.
+
+## Voz
+
+A voz gerada na hora (conversa, chamados novos) foi afinada para o mesmo tom do áudio do menu. Os áudios novos `sextou.ogg` e `desafio-mortal.ogg` foram gravados nesse mesmo tom. Para trocar qualquer áudio, substitua o arquivo em `dados/midias/interacao/`.
+
+## Vídeos do TikTok
+
+Os dois vídeos do dia (12h e 19h) agora vêm do TikTok, dos perfis listados em `dados/config/tiktok-perfis.json` (edite a lista para trocar). O bot escolhe um vídeo curto entre os mais vistos, não repete os últimos 200 e converte para o formato que o WhatsApp toca. Se o TikTok falhar, usa os Shorts do YouTube como antes.
+
+## Sextou
+
+Na sexta-feira, às 8h, a Kyara manda o áudio "Sextou, membros! Vamos tomar uma hoje? Fiquem bem, tenham um bom dia, gente!" marcando todos, **no lugar** do bom dia.
+
+## ☠️ Desafio mortal
+
+Já vem ligado. O bot precisa ser **administrador**.
+
+- **Todo dia às 20h** a Kyara manda o áudio "Começou o desafio mortal! Preparados? Vamos lá!", marca 5 pessoas sorteadas (membros e administradores) e abre inscrições por 3 minutos. **Só joga quem digitar `entrar`** (ninguém é removido por estar dormindo). Quem não foi sorteado também pode entrar.
+- A cada rodada sai uma pergunta ou brincadeira (pergunta de conhecimentos, conta rápida, palavra embaralhada ou digitar mais rápido). O primeiro que acerta se salva. **O último que sobrar é removido.**
+- Se ninguém acertar duas perguntas seguidas, a Kyara decide no sorteio.
+- Com menos de 2 jogadores, o desafio é cancelado e ninguém sai.
+- **Duelo:** `/desafiomortal @pessoa`. Se a pessoa digitar `aceito`, os dois disputam e quem perder é removido. Se recusar ou não responder em 2 minutos, nada acontece.
+- `/desafiomortal agora` (admins) lança o desafio do grupo na hora. `/desafiomortal on` e `/desafiomortal off` ligam e desligam.
+- O criador do grupo, o dono do bot e a própria Kyara nunca são removidos. Administradores comuns que perderem são removidos.
+
+Tempos e quantidade de sorteados ficam em `REGRAS_DESAFIO`, em `dados/src/features/kyaraDesafioMortal.js`. O horário fica em `HORA_DESAFIO`, em `dados/src/features/kyaraInteracao.js`.
+
+## Foto do menu
+
+`dados/midias/menu.jpg` foi trocada pela arte nova (KYARA BOT V3).
+
+## Instalação
+
+Envie os arquivos e reinicie o bot. Não há pacote novo para instalar.

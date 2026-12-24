@@ -82,8 +82,10 @@ test('a conversa continua por 2 minutos sem precisar chamar de novo', () => {
 
 test('a resposta é preparada para virar áudio', () => {
   assert.equal(limparParaFala('Kyara: **Tô bem**, e você? 😄 https://x.com'), 'Tô bem, e você?');
-  assert.ok(limparParaFala('a '.repeat(400)).length <= 321);
-  assert.equal(respostaPronta('Oi bot, você tá bem?'), 'Tô bem! E você, como está?');
+  assert.ok(limparParaFala('a '.repeat(400)).length <= 221);
+  assert.match(respostaPronta('Oi bot, você tá bem?'), /E você, como está\?|como você tá\?|E contigo\?/);
+  // Não repete a frase pronta que acabou de dizer.
+  for (let i = 0; i < 20; i += 1) assert.notEqual(respostaPronta('blá blá', '', 'Tô te ouvindo. Me conta mais.'), 'Tô te ouvindo. Me conta mais.');
 });
 
 test('texto longo é dividido em pedaços que a voz aceita', () => {

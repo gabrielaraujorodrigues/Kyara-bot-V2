@@ -6,6 +6,43 @@ import webp from 'node-webpmux';
 import axios from 'axios';
 import ffmpeg from 'fluent-ffmpeg';
 import sharp from 'sharp';
+import { ensureBinaries } from '../../utils/binarios.js';
+
+// Usa o ffmpeg que o bot garante sozinho (o do sistema ou o do pacote
+// ffmpeg-static). Sem isso, hospedagens sem ffmpeg instalado davam erro.
+let ffmpegPronto = null;
+async function prepararFfmpeg() {
+  if (!ffmpegPronto) {
+    ffmpegPronto = ensureBinaries()
+      .then((bins) => {
+        if (bins?.ffmpeg && bins.ffmpeg !== 'ffmpeg') ffmpeg.setFfmpegPath(bins.ffmpeg);
+        if (!bins?.ffmpeg) ffmpegPronto = null;
+        return bins?.ffmpeg || null;
+      })
+      .catch(() => { ffmpegPronto = null; return null; });
+  }
+  return ffmpegPronto;
+}
+
+function ehWebpAnimado(buf) {
+  return buf.length > 32 && buf.slice(0, 4).toString() === 'RIFF' && buf.slice(8, 12).toString() === 'WEBP' &&
+    buf.slice(0, 4096).includes(Buffer.from('ANIM'));
+}
+
+// Converte com o ffmpeg um arquivo de entrada em figurinha webp (512x512, fundo transparente).
+function ffmpegParaWebp(entrada, saida, { animado, qualidade, lado = 512, fps = 15 }) {
+  const filtro = `scale=${lado}:${lado}:force_original_aspect_ratio=decrease,` +
+    `pad=${lado}:${lado}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba` + (animado ? `,fps=${fps}` : '');
+  // Observação: a opção antiga "-vsync" foi removida do ffmpeg novo e
+  // derrubava a figurinha de vídeo. O filtro fps já cuida dos quadros.
+  const opcoes = ['-vf', filtro, '-c:v', 'libwebp', '-lossless', '0', '-compression_level', '6',
+    '-q:v', String(qualidade), '-an'];
+  if (animado) opcoes.push('-loop', '0', '-t', '9.9');
+  else opcoes.push('-frames:v', '1');
+  return new Promise((resolve, reject) => {
+    ffmpeg(entrada).outputOptions(opcoes).format('webp').on('error', reject).on('end', resolve).save(saida);
+  });
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -62,90 +99,53 @@ async function convertToWebp(mediaBuffer, isVideo = false, forceSquare = false) 
    */
 
   if (!isVideo) {
+    // Figurinha animada que já vem pronta (ex.: attp): mantém a animação.
+    if (ehWebpAnimado(mediaBuffer)) {
+      try {
+        const animada = await sharp(mediaBuffer, { animated: true })
+          .resize({ width: 512, height: 512, fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } })
+          .webp({ quality: 60, effort: 4, loop: 0 })
+          .toBuffer();
+        if (animada.length <= MAX_SIZE) return animada;
+      } catch {}
+      if (mediaBuffer.length <= MAX_SIZE) return mediaBuffer;
+    }
 
-    let quality = 95;
-    let outBuffer = null;
-
-    for (
-      let attempt = 1;
-      attempt <= 7;
-      attempt++
-    ) {
-
-      outBuffer =
-        await sharp(
-          mediaBuffer
-        )
+    try {
+      let quality = 95;
+      let outBuffer = null;
+      for (let attempt = 1; attempt <= 7; attempt++) {
+        outBuffer = await sharp(mediaBuffer)
           .rotate()
           .ensureAlpha()
           .resize({
             width: 512,
             height: 512,
             fit: 'contain',
-            background: {
-              r: 0,
-              g: 0,
-              b: 0,
-              alpha: 0
-            },
-            kernel:
-              sharp.kernel.lanczos3
+            background: { r: 0, g: 0, b: 0, alpha: 0 },
+            kernel: sharp.kernel.lanczos3
           })
-          .webp({
-            quality,
-            alphaQuality: 100,
-            effort: 6
-          })
+          .webp({ quality, alphaQuality: 100, effort: 6 })
           .toBuffer();
-
-      if (
-        outBuffer.length <=
-          MAX_SIZE ||
-        quality <= 45
-      ) {
-        break;
+        if (outBuffer.length <= MAX_SIZE || quality <= 45) break;
+        quality = Math.max(45, quality - 10);
       }
-
-      quality =
-        Math.max(
-          45,
-          quality - 10
-        );
-    }
-
-    const check =
-      await sharp(
-        outBuffer
-      )
-        .ensureAlpha()
-        .raw()
-        .toBuffer({
-          resolveWithObject:
-            true
-        });
-
-    let transparentPixels = 0;
-
-    for (
-      let i = 3;
-      i < check.data.length;
-      i += 4
-    ) {
-
-      if (
-        check.data[i] <= 8
-      ) {
-        transparentPixels++;
+      return outBuffer;
+    } catch (erroSharp) {
+      // Reserva: se o conversor de imagem falhar na hospedagem, usa o ffmpeg.
+      console.warn('[STICKER] sharp falhou, usando ffmpeg:', String(erroSharp?.message || erroSharp).slice(0, 150));
+      await prepararFfmpeg();
+      const tmpIn = generateTempFileName(detectImageExtension(mediaBuffer));
+      const tmpOut = generateTempFileName('webp');
+      await fs.writeFile(tmpIn, mediaBuffer);
+      try {
+        await ffmpegParaWebp(tmpIn, tmpOut, { animado: false, qualidade: 80 });
+        return await fs.readFile(tmpOut);
+      } finally {
+        await fs.unlink(tmpIn).catch(() => {});
+        await fs.unlink(tmpOut).catch(() => {});
       }
     }
-
-    console.log(
-      '[STICKER] 🔎 Alpha:',
-      transparentPixels,
-      'pixels transparentes'
-    );
-
-    return outBuffer;
   }
 
   /*
@@ -154,109 +154,36 @@ async function convertToWebp(mediaBuffer, isVideo = false, forceSquare = false) 
    * ========================================================
    */
 
-  const tmpIn =
-    generateTempFileName(
-      'mp4'
-    );
-
-  await fs.writeFile(
-    tmpIn,
-    mediaBuffer
-  );
+  await prepararFfmpeg();
+  const tmpIn = generateTempFileName('mp4');
+  await fs.writeFile(tmpIn, mediaBuffer);
 
   try {
-
-    let quality = 45;
+    // Começa em boa qualidade e vai reduzindo até caber no limite do WhatsApp.
+    const tentativas = [
+      { lado: 512, fps: 15, qualidade: 50 },
+      { lado: 512, fps: 12, qualidade: 35 },
+      { lado: 384, fps: 12, qualidade: 35 },
+      { lado: 320, fps: 12, qualidade: 30 },
+      { lado: 320, fps: 10, qualidade: 20 },
+      { lado: 256, fps: 10, qualidade: 15 },
+      { lado: 200, fps: 8, qualidade: 10 }
+    ];
     let outBuffer = null;
-
-    for (
-      let attempt = 1;
-      attempt <= 8;
-      attempt++
-    ) {
-
-      const tmpOut =
-        generateTempFileName(
-          'webp'
-        );
-
-      await new Promise(
-        (resolve, reject) => {
-
-          ffmpeg(tmpIn)
-            .outputOptions([
-              '-vf',
-              'scale=320:320:force_original_aspect_ratio=decrease,' +
-              'pad=320:320:(ow-iw)/2:(oh-ih)/2:' +
-              'color=0x00000000,format=rgba,fps=15',
-
-              '-c:v',
-              'libwebp',
-
-              '-lossless',
-              '0',
-
-              '-compression_level',
-              '6',
-
-              '-q:v',
-              String(quality),
-
-              '-loop',
-              '0',
-
-              '-an',
-
-              '-vsync',
-              '0',
-
-              '-t',
-              '9.9'
-            ])
-            .format('webp')
-            .on(
-              'error',
-              reject
-            )
-            .on(
-              'end',
-              resolve
-            )
-            .save(tmpOut);
-        }
-      );
-
-      outBuffer =
-        await fs.readFile(
-          tmpOut
-        );
-
-      await fs
-        .unlink(tmpOut)
-        .catch(() => {});
-
-      if (
-        outBuffer.length <=
-          MAX_SIZE ||
-        quality <= 15
-      ) {
-        break;
+    for (const t of tentativas) {
+      const tmpOut = generateTempFileName('webp');
+      try {
+        await ffmpegParaWebp(tmpIn, tmpOut, { animado: true, ...t });
+        outBuffer = await fs.readFile(tmpOut);
+      } finally {
+        await fs.unlink(tmpOut).catch(() => {});
       }
-
-      quality =
-        Math.max(
-          15,
-          quality - 7
-        );
+      if (outBuffer.length <= MAX_SIZE) break;
     }
-
+    if (!outBuffer || outBuffer.length < 100) throw new Error('Não consegui converter o vídeo em figurinha.');
     return outBuffer;
-
   } finally {
-
-    await fs
-      .unlink(tmpIn)
-      .catch(() => {});
+    await fs.unlink(tmpIn).catch(() => {});
   }
 }
 

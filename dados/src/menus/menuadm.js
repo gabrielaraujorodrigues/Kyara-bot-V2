@@ -132,6 +132,7 @@ ${middleBorder}${menuItemIcon}${prefix}antilinksoft
 ${middleBorder}${menuItemIcon}${prefix}antiporn
 ${middleBorder}${menuItemIcon}${prefix}antinudez
 ${middleBorder}${menuItemIcon}${prefix}antibriga
+${middleBorder}${menuItemIcon}${prefix}desafiomortal <on/off/agora>
 ${middleBorder}${menuItemIcon}${prefix}antistatus
 ${middleBorder}${menuItemIcon}${prefix}antitoxic <on/off>
 ${middleBorder}${menuItemIcon}${prefix}antitoxic config <ação>

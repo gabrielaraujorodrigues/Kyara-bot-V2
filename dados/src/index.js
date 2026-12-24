@@ -168,6 +168,11 @@ import {
   handleComandoApresentacao,
   ehComandoApresentacao
 } from './features/kyaraApresentacao.js';
+import {
+  handleDesafioMortalMensagem,
+  handleComandoDesafioMortal,
+  ehComandoDesafioMortal
+} from './features/kyaraDesafioMortal.js';
 import { ensureBinaries } from './utils/binarios.js';
 
 // Garante yt-dlp/ffmpeg em segundo plano assim que o bot sobe.
@@ -3125,6 +3130,21 @@ async function NazuninhaBotExec(nazu, info, store, messagesCache, rentalExpirati
 
 const body = getMessageText(info.message) || info?.text || '';
 
+    // 🙋 KYARA APRESENTAÇÃO — anota quem acabou de entrar e já se apresentou.
+    // Fica logo no começo para nenhum outro filtro do bot pular a foto ou o texto da pessoa.
+    if (isGroup) {
+      try {
+        handleKyaraApresentacao({ sock: nazu, info, from, sender, isGroup, body });
+      } catch (apresentacaoError) {
+        console.error('[APRESENTAÇÃO]', apresentacaoError?.stack || apresentacaoError);
+      }
+    }
+    // ☠️ KYARA DESAFIO MORTAL — lê "entrar", "aceito" e as respostas das rodadas
+    if (isGroup) {
+      handleDesafioMortalMensagem({ sock: nazu, info, from, sender, isGroup, body })
+        .catch((desafioError) => console.error('[DESAFIO MORTAL]', desafioError?.stack || desafioError));
+    }
+
     // ============================================================
     // 💕 QUIZCASAL — IDENTIDADE POR JID
     // ============================================================
@@ -6030,14 +6050,6 @@ Código: *${roleCode}*`,
             });
           }
         }
-      }
-    }
-    // 🙋 KYARA APRESENTAÇÃO — anota quem acabou de entrar e já se apresentou
-    if (isGroup) {
-      try {
-        handleKyaraApresentacao({ sock: nazu, info, from, sender, isGroup, body });
-      } catch (apresentacaoError) {
-        console.error('[APRESENTAÇÃO]', apresentacaoError?.stack || apresentacaoError);
       }
     }
     // 💬 KYARA INTERAÇÃO — grupo parado, bom dia, vídeo do dia, xingou a Kyara, anti-link em enquete
@@ -8951,6 +8963,18 @@ Entre em contato com o dono do bot:
         await handleComandoApresentacao({ from, q, isGroup, isGroupAdmin, isOwner, reply });
       } catch (apresentacaoCmdError) {
         console.error('[APRESENTAÇÃO]', apresentacaoCmdError?.stack || apresentacaoCmdError);
+      }
+      return;
+    }
+
+    if (isCmd && ehComandoDesafioMortal(command)) {
+      try {
+        await handleComandoDesafioMortal({
+          sock: nazu, info, from, sender, q, isGroup, isGroupAdmin, isOwner, reply, prefix,
+          idsDoDono: [numerodono, typeof config !== 'undefined' ? config?.lidowner : ''].map((j) => String(j || '').split('@')[0].split(':')[0]).filter(Boolean)
+        });
+      } catch (desafioCmdError) {
+        console.error('[DESAFIO MORTAL]', desafioCmdError?.stack || desafioCmdError);
       }
       return;
     }
@@ -33165,7 +33189,7 @@ ${nomedono}`,
 
           // Converter para webp animado
           const outputWebp = path.join(tempDir, 'output.webp');
-          const webpCmd = `ffmpeg -i ${outputVideo} -vcodec libwebp -filter:v fps=fps=15 -lossless 0 -compression_level 6 -q:v 50 -loop 0 -preset picture -an -vsync 0 ${outputWebp}`;
+          const webpCmd = `ffmpeg -i ${outputVideo} -vcodec libwebp -filter:v fps=fps=15 -lossless 0 -compression_level 6 -q:v 50 -loop 0 -preset picture -an ${outputWebp}`;
 
           await execAsync(webpCmd);
 

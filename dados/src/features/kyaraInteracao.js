@@ -2,13 +2,18 @@
 // 1) Grupo parado: quando ninguém fala por um tempo, a Kyara manda um áudio
 //    chamando todo mundo (no máximo 2 vezes por dia, frases alternando).
 // 2) Bom dia diário em áudio marcando todos.
-// 3) Vídeo engraçado (Shorts do YouTube) em visualização única, 2x por dia.
+// 3) Vídeo engraçado 2x por dia: primeiro do TikTok (perfis de humor em
+//    dados/config/tiktok-perfis.json), depois Shorts do YouTube como reserva.
 // 4) Resposta em áudio quando alguém xinga a própria Kyara.
 // 5) Anti-spam automático: qualquer link (normal, invisível, em enquete,
 //    convite) e anúncio de venda/golpe. Apaga, remove quem mandou e manda
 //    o áudio de risada. Mesmo quando a mensagem não pode ser apagada, quem
 //    mandou é removido.
-// 6) Conversa por IA em áudio com quem puxa assunto com a Kyara.
+// 6) Conversa por IA em áudio com quem puxa assunto com a Kyara. Ela lê as
+//    últimas mensagens do grupo para entender o assunto e, de vez em quando,
+//    entra na conversa sozinha.
+// 7) Sexta-feira: áudio "Sextou" no lugar do bom dia.
+// 8) Desafio mortal do dia (ver kyaraDesafioMortal.js).
 //
 // Comandos (admins): interacao on|off • antispam on|off • conversa on|off
 
@@ -22,18 +27,39 @@ import { detectarInsulto } from './kyaraGuardiao.js';
 import { ensureBinaries } from '../utils/binarios.js';
 import { baixarMidiaYouTube } from './kyaraPlayNovo.js';
 import { motivoDeSpam } from './kyaraAntiSpam.js';
-import { deveConversar, conversarEmAudio, ultimaRespostaPara } from './kyaraConversa.js';
+import { deveConversar, conversarEmAudio, ultimaRespostaPara, chamouKyara, lembrarMensagem, movimentoDoGrupo, gerarFalaLivre } from './kyaraConversa.js';
+import { lancarDesafioDoGrupo, desafioLigado, jogoEmAndamento } from './kyaraDesafioMortal.js';
 import ytSearch from 'yt-search';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ESTADO_FILE = path.resolve(__dirname, '..', '..', 'database', 'interacao.json');
 const CACHE_AUDIO_DIR = path.resolve(__dirname, '..', '..', 'midias', 'interacao');
+const TIKTOK_PERFIS_FILE = path.resolve(__dirname, '..', '..', 'config', 'tiktok-perfis.json');
+const CONFIG_BOT_FILE = path.resolve(__dirname, '..', 'config.json');
 const FUSO = 'America/Sao_Paulo';
 
+// As duas primeiras já vêm gravadas; as outras são faladas na hora.
 export const FRASES_GRUPO_PARADO = [
   'Vamos conversar gente, que grupo parado, meu Deus!',
-  'Bora bando de cornos, acordem, vamoooss!'
+  'Bora bando de cornos, acordem, vamoooss!',
+  'Gente, cadê vocês? Me contem uma fofoca, tô entediada aqui!',
+  'Alô, alô! Tem alguém vivo nesse grupo? Apareçam aí!',
+  'Tá todo mundo trabalhando ou vocês me abandonaram? Falem comigo!',
+  'Ei, pergunta do dia: o que vocês vão comer hoje? Quero saber de tudo!',
+  'Esse silêncio tá me matando. Quem vai ser o primeiro a puxar assunto?',
+  'Bora movimentar isso aqui! Qual foi a melhor coisa que aconteceu com vocês hoje?',
+  'Gente, eu tô sozinha aqui falando com as paredes. Voltem, por favor!',
+  'Que grupo quieto! Mandem um meme, uma música, qualquer coisa!'
 ];
+export const FRASE_SEXTOU =
+  'Sextou, membros! Vamos tomar uma hoje? Fiquem bem, tenham um bom dia, gente!';
+
+/** Escolhe a próxima frase de grupo parado, sem repetir as últimas usadas. */
+export function proximaFraseParado(usadas = [], total = FRASES_GRUPO_PARADO.length, sorteio = Math.random) {
+  const recentes = (usadas || []).slice(-Math.min(total - 1, 5));
+  const livres = [...Array(total).keys()].filter((i) => !recentes.includes(i));
+  return livres[Math.floor(sorteio() * livres.length)];
+}
 export const FRASE_BOM_DIA =
   'Booommm diaaa queridos membros! Dormiram bem? Espero que sim. Que vocês tenham um ótimo dia. Obrigado!';
 export const FRASE_LINK_ENQUETE =
@@ -82,6 +108,12 @@ export function diaBrasil(ts = Date.now()) {
 }
 export function horaBrasil(ts = Date.now()) {
   return Number(new Date(ts).toLocaleString('en-US', { timeZone: FUSO, hour: 'numeric', hour12: false })) % 24;
+}
+
+/** Dia da semana em Brasília: 0 = domingo ... 5 = sexta. */
+export function diaDaSemanaBrasil(ts = Date.now()) {
+  const nome = new Date(ts).toLocaleDateString('en-US', { timeZone: FUSO, weekday: 'short' });
+  return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(nome);
 }
 
 // Decide se o grupo deve ser chamado agora (regra pura, testável).
@@ -157,6 +189,11 @@ export function dividirParaVoz(texto, limite = 190) {
   return pedacos.slice(0, 6);
 }
 
+// Quanto a voz sobe de tom e o ritmo final. 1.20 deixa a voz gerada na hora
+// no mesmo tom dos áudios gravados (menu, bom dia, sextou, desafio mortal).
+export const TOM_DA_VOZ = 1.2;
+export const RITMO_DA_VOZ = 0.98;
+
 export async function gerarVozReserva(texto) {
   const partes = [];
   for (const pedaco of dividirParaVoz(texto)) {
@@ -174,9 +211,9 @@ export async function gerarVozReserva(texto) {
   const base = path.join(os.tmpdir(), `kyara-voz-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   try {
     fs.writeFileSync(`${base}.mp3`, mp3);
-    // Deixa a voz fina, no estilo anime, parecida com a dos áudios gravados.
+    // Deixa a voz fina, no estilo anime, no mesmo tom do áudio do menu (por volta de 290 Hz).
     await rodar(bins?.ffmpeg || 'ffmpeg', ['-y', '-i', `${base}.mp3`,
-      '-af', 'aresample=48000,asetrate=48000*1.32,aresample=48000,atempo=0.86', '-ac', '1', '-ar', '48000',
+      '-af', `aresample=48000,asetrate=48000*${TOM_DA_VOZ},aresample=48000,atempo=${RITMO_DA_VOZ}`, '-ac', '1', '-ar', '48000',
       '-c:a', 'libopus', '-b:a', '48k', '-application', 'voip', `${base}.ogg`], 60000);
     return fs.readFileSync(`${base}.ogg`);
   } finally {
@@ -247,11 +284,14 @@ export async function handleKyaraInteracao({
   }
 
   if (!body || isCmd || !interacaoLigada(from)) return false;
+  lembrarMensagem(from, primeiroNome(pushname) || 'Alguém', body);
 
   const ctx = Object.values(info.message).find((v) => v && typeof v === 'object' && v.contextInfo)?.contextInfo || {};
   const nums = botJids.map((j) => String(j).split('@')[0].split(':')[0]);
-  const alvo = [ctx.participant, ...(ctx.mentionedJid || [])].filter(Boolean)
-    .some((j) => nums.includes(String(j).split('@')[0].split(':')[0]));
+  const citados = [ctx.participant, ...(ctx.mentionedJid || [])].filter(Boolean);
+  const alvo = citados.some((j) => nums.includes(String(j).split('@')[0].split(':')[0]));
+  // Respondendo ou marcando outra pessoa: a conversa não é com a Kyara.
+  const falouComOutro = citados.length > 0 && !alvo;
 
   // Xingou a Kyara (marcou, respondeu ou escreveu "kyara"/"bot")
   const citaNome = /\b(kyara|bot)\b/i.test(body);
@@ -268,15 +308,40 @@ export async function handleKyaraInteracao({
   }
 
   // Conversa por IA, respondida em áudio (não trava as outras mensagens do grupo)
-  if (conversaLigada(from) && deveConversar({
-    texto: body, falouComBot: alvo, ultimaResposta: ultimaRespostaPara(from, sender)
-  })) {
-    conversarEmAudio({
-      sock, info, grupo: from, pessoa: sender, texto: body, nome: primeiroNome(pushname),
-      ehDono: !!isOwner, nomeDono: primeiroNome(nomeDono), nomeBot: primeiroNome(nomeBot) || 'Kyara', gerarVoz
-    }).catch((e) => console.error('[CONVERSA]', e?.message || e));
+  if (conversaLigada(from) && !jogoEmAndamento(from)) {
+    if (deveConversar({ texto: body, falouComBot: alvo, falouComOutro, ultimaResposta: ultimaRespostaPara(from, sender) })) {
+      conversarEmAudio({
+        sock, info, grupo: from, pessoa: sender, texto: body, nome: primeiroNome(pushname),
+        ehDono: !!isOwner, nomeDono: primeiroNome(nomeDono), nomeBot: primeiroNome(nomeBot) || 'Kyara', gerarVoz,
+        chamouDireto: alvo || chamouKyara(body)
+      }).catch((e) => console.error('[CONVERSA]', e?.message || e));
+    } else if (deveEntrarNaConversa({ movimento: movimentoDoGrupo(from), ultimaEntrada: g.ultimaEntrada || 0 })) {
+      g.ultimaEntrada = Date.now();
+      salvarEstado();
+      entrarNaConversa(sock, from, info, primeiroNome(nomeBot) || 'Kyara').catch((e) => console.error('[CONVERSA]', e?.message || e));
+    }
   }
   return false;
+}
+
+/* A Kyara entra sozinha na conversa quando o grupo está animado: no máximo
+ * uma vez a cada 40 minutos, e só de vez em quando (regra pura, testável). */
+export const REGRAS_ENTRADA = { movimentoMinimo: 6, intervaloMs: 40 * 60 * 1000, chance: 0.12 };
+export function deveEntrarNaConversa({ movimento = 0, ultimaEntrada = 0, agora = Date.now(), sorteio = Math.random() }, regras = REGRAS_ENTRADA) {
+  if (movimento < regras.movimentoMinimo) return false;
+  if (agora - ultimaEntrada < regras.intervaloMs) return false;
+  return sorteio < regras.chance;
+}
+
+async function entrarNaConversa(sock, grupo, info, nomeBot) {
+  const fala = await gerarFalaLivre({
+    grupo, nomeBot,
+    instrucao: 'Entre nessa conversa do grupo como mais uma amiga: comente o assunto que estão falando com uma opinião, uma zoeira leve ou uma pergunta. Uma ou duas frases curtas.'
+  });
+  if (!fala) return; // sem IA disponível, a Kyara fica quieta
+  lembrarMensagem(grupo, nomeBot, fala);
+  const audio = await gerarVoz(fala);
+  await sock.sendMessage(grupo, { audio, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: info });
 }
 
 async function punirSpam({ sock, info, from, sender, isBotAdmin, motivo }) {
@@ -337,6 +402,8 @@ async function gruposParaEnviar(sock) {
 export const HORA_BOM_DIA = 8;
 export const TOLERANCIA_BOM_DIA_H = 3; // bom dia vale das 8h até antes das 11h
 export const TOLERANCIA_VIDEO_H = 3;   // cada vídeo vale por até 3 horas depois do horário
+export const HORA_DESAFIO = 20;        // desafio mortal do dia
+export const TOLERANCIA_DESAFIO_H = 2; // vale das 20h até antes das 22h
 
 /** Regra pura: o que já deveria ter sido enviado hoje e ainda não foi. */
 export function tarefasPendentes(agenda, agora = Date.now(), horariosVideo = [12, 19]) {
@@ -344,7 +411,10 @@ export function tarefasPendentes(agenda, agora = Date.now(), horariosVideo = [12
   const hora = horaBrasil(agora);
   const feitas = agenda?.dia === hoje ? (agenda.feitas || []) : [];
   const pendentes = [];
-  if (hora >= HORA_BOM_DIA && hora < HORA_BOM_DIA + TOLERANCIA_BOM_DIA_H && !feitas.includes('bomDia')) pendentes.push('bomDia');
+  // Na sexta-feira, o "Sextou" entra no lugar do bom dia.
+  const saudacao = diaDaSemanaBrasil(agora) === 5 ? 'sextou' : 'bomDia';
+  if (hora >= HORA_BOM_DIA && hora < HORA_BOM_DIA + TOLERANCIA_BOM_DIA_H && !feitas.includes(saudacao)) pendentes.push(saudacao);
+  if (hora >= HORA_DESAFIO && hora < HORA_DESAFIO + TOLERANCIA_DESAFIO_H && !feitas.includes('desafio')) pendentes.push('desafio');
   for (const h of horariosVideo) {
     if (hora >= h && hora < h + TOLERANCIA_VIDEO_H && !feitas.includes(`video${h}`)) pendentes.push(`video${h}`);
   }
@@ -365,28 +435,63 @@ async function verificarGruposParados() {
   for (const grupo of gruposAtivos()) {
     const g = grupoEstado(grupo);
     if (!deveChamarGrupo(g)) continue;
-    const idx = (g.frase || 0) % FRASES_GRUPO_PARADO.length;
     try {
-      await enviarAudioMarcandoTodos(sock, grupo, FRASES_GRUPO_PARADO[idx], `parado-${idx}`);
-      g.frase = idx + 1;
+      // Primeiro tenta uma frase nova criada pela IA; sem IA, usa a lista sem repetir as últimas.
+      const nova = await gerarFalaLivre({
+        nomeBot: 'Kyara', evitar: g.ultimaFalaParado || '',
+        instrucao: 'O grupo está parado há horas. Chame todo mundo para conversar com uma frase criativa e engraçada, diferente a cada vez: pode ser uma pergunta curiosa, um assunto do momento ou uma zoeira leve com o silêncio. Uma ou duas frases curtas.'
+      }).catch(() => null);
+      if (nova) {
+        await enviarAudioMarcandoTodos(sock, grupo, nova);
+        g.ultimaFalaParado = nova;
+      } else {
+        const idx = proximaFraseParado(g.frasesUsadas);
+        await enviarAudioMarcandoTodos(sock, grupo, FRASES_GRUPO_PARADO[idx], `parado-${idx}`);
+        g.frasesUsadas = [...(g.frasesUsadas || []), idx].slice(-6);
+      }
       g.chamados = [...(g.chamados || []), Date.now()].slice(-10);
       salvarEstado();
     } catch (e) { console.error('[INTERAÇÃO] Grupo parado:', grupo, e?.message || e); }
   }
 }
 
-// Devolve quantos grupos receberam.
-async function bomDia() {
+// Bom dia (ou "Sextou", na sexta-feira). Devolve quantos grupos receberam.
+async function saudacaoDoDia(frase, arquivo, nome) {
   const sock = global.kyaraInteracaoSock;
   if (!sock) return 0;
   let enviados = 0;
   for (const grupo of await gruposParaEnviar(sock)) {
-    try { await enviarAudioMarcandoTodos(sock, grupo, FRASE_BOM_DIA, 'bom-dia'); enviados += 1; }
-    catch (e) { console.error('[INTERAÇÃO] Bom dia:', grupo, e?.message || e); }
+    try { await enviarAudioMarcandoTodos(sock, grupo, frase, arquivo); enviados += 1; }
+    catch (e) { console.error(`[INTERAÇÃO] ${nome}:`, grupo, e?.message || e); }
     await new Promise((r) => setTimeout(r, 3000));
   }
-  console.log(`[INTERAÇÃO] Bom dia enviado para ${enviados} grupo(s).`);
+  console.log(`[INTERAÇÃO] ${nome} enviado para ${enviados} grupo(s).`);
   return enviados;
+}
+const bomDia = () => saudacaoDoDia(FRASE_BOM_DIA, 'bom-dia', 'Bom dia');
+const sextou = () => saudacaoDoDia(FRASE_SEXTOU, 'sextou', 'Sextou');
+
+function idsDoDono() {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(CONFIG_BOT_FILE, 'utf8'));
+    return [cfg.numerodono, cfg.lidowner].map((j) => String(j || '').split('@')[0].split(':')[0]).filter(Boolean);
+  } catch { return []; }
+}
+
+// Desafio mortal do dia. Devolve quantos grupos receberam.
+async function desafioDoDia() {
+  const sock = global.kyaraInteracaoSock;
+  if (!sock) return 0;
+  const grupos = (await gruposParaEnviar(sock)).filter(desafioLigado);
+  if (!grupos.length) return 1; // nenhum grupo com o desafio ligado: nada a fazer hoje
+  let lancados = 0;
+  for (const grupo of grupos) {
+    try { if (await lancarDesafioDoGrupo(sock, grupo, { idsDoDono: idsDoDono() })) lancados += 1; }
+    catch (e) { console.error('[INTERAÇÃO] Desafio mortal:', grupo, e?.message || e); }
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+  console.log(`[INTERAÇÃO] Desafio mortal lançado em ${lancados} grupo(s).`);
+  return lancados;
 }
 
 function rodar(cmd, args, timeout = 120000) {
@@ -449,6 +554,97 @@ async function baixarPorCaminhoAlternativo(id) {
   }
 }
 
+/* ───────────────────────────── TikTok ───────────────────────────── */
+
+// Perfis de humor de onde saem os vídeos. Para trocar, edite dados/config/tiktok-perfis.json.
+export const PERFIS_TIKTOK_PADRAO = ['portadosfundos', 'whinderssonnunes', 'tirullipa', 'luvadepedreiro', 'raphaelghanem', 'gkay'];
+export function perfisTikTok() {
+  try {
+    const lista = JSON.parse(fs.readFileSync(TIKTOK_PERFIS_FILE, 'utf8'));
+    const perfis = (Array.isArray(lista) ? lista : lista?.perfis || [])
+      .map((p) => String(p || '').trim().replace(/^@/, '')).filter((p) => /^[\w.]{2,30}$/.test(p));
+    if (perfis.length) return perfis;
+  } catch {}
+  return PERFIS_TIKTOK_PADRAO;
+}
+
+/** Regra pura: escolhe, da lista de um perfil, os vídeos curtos ainda não enviados. */
+export function escolherVideosTikTok(linhas, jaEnviados = []) {
+  return String(linhas || '').split('\n').map((linha) => {
+    const [id, duracao, views] = linha.trim().split('|');
+    return { id, duracao: Number(duracao), views: Number(views) || 0 };
+  }).filter((v) => /^\d{15,22}$/.test(v.id || '') && v.duracao >= 5 && v.duracao <= 90 && !jaEnviados.includes(v.id))
+    .sort((a, b) => b.views - a.views);
+}
+
+function videosEnviados() {
+  const st = lerEstado();
+  if (!Array.isArray(st.videosEnviados)) st.videosEnviados = [...videosJaEnviados];
+  return st.videosEnviados;
+}
+function anotarVideoEnviado(id) {
+  const lista = videosEnviados();
+  lista.push(id);
+  if (lista.length > 200) lista.splice(0, lista.length - 200);
+  salvarEstado();
+}
+
+// O TikTok entrega vídeo em um formato que alguns celulares não tocam no WhatsApp: converte para o formato comum.
+async function converterParaWhatsApp(entrada) {
+  const bins = await ensureBinaries();
+  const saida = `${entrada}.wa.mp4`;
+  try {
+    await rodar(bins?.ffmpeg || 'ffmpeg', ['-y', '-i', entrada, '-t', '95',
+      '-vf', "scale='min(720,iw)':-2", '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '27', '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', saida], 180000);
+    return fs.readFileSync(saida);
+  } finally {
+    fs.rmSync(saida, { force: true });
+  }
+}
+
+async function baixarDoTikTok() {
+  await ensureBinaries();
+  let ultimoErro = new Error('nenhum vídeo do TikTok encontrado');
+  for (const perfil of [...perfisTikTok()].sort(() => Math.random() - 0.5).slice(0, 3)) {
+    try {
+      const lista = await rodar('yt-dlp', ['--flat-playlist', '--no-warnings', '--print', '%(id)s|%(duration)s|%(view_count)s',
+        '--playlist-end', '20', `https://www.tiktok.com/@${perfil}`], 60000);
+      // Entre os mais vistos do perfil, sorteia um (para não mandar sempre o mesmo estilo).
+      const candidatos = escolherVideosTikTok(lista, videosEnviados()).slice(0, 8).sort(() => Math.random() - 0.5);
+      for (const video of candidatos.slice(0, 2)) {
+        const arq = path.join(os.tmpdir(), `kyara-tiktok-${Date.now()}.mp4`);
+        try {
+          await rodar('yt-dlp', ['--no-warnings', '--no-playlist', '--max-filesize', '40M', '-o', arq,
+            `https://www.tiktok.com/@${perfil}/video/${video.id}`], 120000);
+          const buffer = await converterParaWhatsApp(arq);
+          if (buffer.length < 20 * 1024) throw new Error('vídeo vazio');
+          if (buffer.length > 40 * 1024 * 1024) throw new Error('vídeo grande demais');
+          anotarVideoEnviado(video.id);
+          return { buffer, origem: `TikTok @${perfil}` };
+        } catch (e) {
+          ultimoErro = e;
+        } finally {
+          fs.rmSync(arq, { force: true });
+        }
+      }
+    } catch (e) {
+      ultimoErro = e;
+    }
+  }
+  throw ultimoErro;
+}
+
+/** Vídeo do dia: tenta o TikTok e, se não der, os Shorts do YouTube. Devolve { buffer, origem }. */
+export async function baixarVideoDoDia() {
+  try {
+    return await baixarDoTikTok();
+  } catch (e) {
+    console.warn('[INTERAÇÃO] TikTok indisponível, usando YouTube:', String(e?.message || e).slice(0, 160));
+    return { buffer: await baixarVideoEngracado(), origem: 'YouTube' };
+  }
+}
+
 export async function baixarVideoEngracado() {
   const ids = await listarShorts();
   let ultimoErro = null;
@@ -473,7 +669,8 @@ export async function baixarVideoEngracado() {
 async function videoDoDia() {
   const sock = global.kyaraInteracaoSock;
   if (!sock) return 0;
-  const video = await baixarVideoEngracado(); // um vídeo só, enviado a todos os grupos
+  const { buffer: video, origem } = await baixarVideoDoDia(); // um vídeo só, enviado a todos os grupos
+  console.log(`[INTERAÇÃO] Vídeo do dia veio de: ${origem}.`);
   let enviados = 0;
   for (const grupo of await gruposParaEnviar(sock)) {
     try {
@@ -485,6 +682,8 @@ async function videoDoDia() {
   console.log(`[INTERAÇÃO] Vídeo do dia enviado para ${enviados} grupo(s).`);
   return enviados;
 }
+
+const TAREFAS = { bomDia, sextou, desafio: desafioDoDia };
 
 let agendaOcupada = false;
 const tentativas = new Map(); // tarefa → { vezes, proxima }
@@ -503,7 +702,7 @@ export async function conferirAgenda() {
       if (Date.now() < t.proxima) continue;
       tentativas.set(chave, { vezes: t.vezes + 1, proxima: Date.now() + 10 * 60 * 1000 });
       try {
-        const enviados = tarefa === 'bomDia' ? await bomDia() : await videoDoDia();
+        const enviados = await (TAREFAS[tarefa] || videoDoDia)();
         if (enviados > 0) marcarFeita(tarefa);
       } catch (e) {
         console.error(`[INTERAÇÃO] ${tarefa} (tentativa ${t.vezes + 1}):`, String(e?.message || e).slice(0, 200));
@@ -520,7 +719,7 @@ export function iniciarAgendador() {
   setInterval(() => verificarGruposParados().catch(() => {}), 10 * 60 * 1000).unref?.();
   setInterval(() => conferirAgenda().catch(() => {}), 60 * 1000).unref?.();
   setTimeout(() => conferirAgenda().catch(() => {}), 20 * 1000).unref?.();
-  console.log(`[INTERAÇÃO] Agendador da Kyara iniciado (grupo parado, bom dia ${HORA_BOM_DIA}h, vídeo ${HORARIOS_VIDEO.join('h e ')}h).`);
+  console.log(`[INTERAÇÃO] Agendador da Kyara iniciado (grupo parado, bom dia ${HORA_BOM_DIA}h, vídeo ${HORARIOS_VIDEO.join('h e ')}h, desafio mortal ${HORA_DESAFIO}h).`);
 }
 
 /** Chamado assim que o WhatsApp conecta: a agenda não depende mais de alguém mandar mensagem. */
