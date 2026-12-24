@@ -5,6 +5,13 @@ import { execSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// Versões do Node.js aceitas: 20, 21, 22, 23 e mais novas.
+const nodeMaior = Number(process.versions.node.split('.')[0]);
+if (nodeMaior < 20) {
+  console.error(`[KYARA] Node.js ${process.version} é antigo demais. Use a versão 20, 21, 22 ou 23.`);
+  process.exit(1);
+}
+
 const raiz = dirname(fileURLToPath(import.meta.url));
 const faltaPacote = ['baileys', 'pino', 'node-cron', 'axios', '@tensorflow-models/coco-ssd'].some(
   (pkg) => !existsSync(join(raiz, 'node_modules', pkg, 'package.json'))

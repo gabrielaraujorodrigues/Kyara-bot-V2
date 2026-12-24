@@ -1,0 +1,9 @@
+{
+  "aviso": "Protecao anti-ban da Kyara. Quanto maiores os numeros de intervalo, mais devagar e mais seguro o bot responde.",
+  "ativado": true,
+  "intervaloGlobalMs": [350, 900],
+  "intervaloPorChatMs": [1200, 2600],
+  "maxPorMinuto": 30,
+  "maxPorMinutoPorChat": 12,
+  "simularDigitando": true
+}

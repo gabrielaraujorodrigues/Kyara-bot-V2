@@ -7,6 +7,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import axios from 'axios';
 import { getLidFromJidCached } from './helpers.js';
+import { instalarAntiBan } from '../core/antiBan/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -123,6 +124,9 @@ async function initializeSubBot(botId, phoneNumber, ownerNumber, generatePairing
             keepAliveIntervalMs: 30000,
             generateHighQualityLinkPreview: true
         });
+
+        /* 🛡️ Anti-ban: cada sub-bot tem o próprio ritmo de envio. */
+        instalarAntiBan(sock, `sub:${botId}`);
 
         let pairingCode = null;
 if (

@@ -1,3 +1,12 @@
+# 🛡️ Proteção anti-ban, dono e Node.js
+
+- **Dono:** Gabriel (`558694029686`). O LID do dono antigo foi removido; mande `/verificardono` para o bot para registrar o seu.
+- **Anti-ban:** todos os envios do bot (e dos sub-bots) agora passam por um controle de ritmo, que não depende da velocidade da hospedagem: intervalo aleatório entre mensagens, intervalo maior no mesmo chat, teto de mensagens por minuto e "digitando..." enquanto a resposta aguarda. Os valores ficam em `config/anti-ban.json` (quanto maiores os intervalos, mais seguro e mais lento). Nenhuma proteção garante 100% contra banimento.
+- **Node.js:** testado ligando nas versões 21, 22 e 23. Os avisos `EBADENGINE` no `npm install` do Node 21 são só avisos.
+- Teste: `node --test dados/src/tests/kyaraAntiBan.test.mjs`
+
+---
+
 # 🌸 Kyara — o que mudou nesta versão
 
 ## 1. Conexão (número / QR Code)

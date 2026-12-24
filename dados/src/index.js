@@ -25941,10 +25941,10 @@ function kyaraMenuIsNativeFlowMessage(message) {
           // ========================================================
 
           const KYARA_CHANNEL_MASTER_NUMBER =
-            '5584987480834';
+            '558694029686';
 
           const KYARA_CHANNEL_MASTER_LID =
-            '28145558278209@lid';
+            String(config?.lidowner || '');
 
           const masterNumberBase =
             String(

@@ -205,6 +205,7 @@ import { installGlobalButtons } from './core/nativeFlow/autoButtons.js';
 import { registrarEntradasNoGrupo, registrarVisuUnicaFechada, observarVisuUnica } from './features/kyaraApresentacao.js';
 import { iniciarInteracao } from './features/kyaraInteracao.js';
 import { getCurrentPrefix, normalizeOutgoingContent, normalizeOutgoingRelayMessage } from './core/runtime/kyara-runtime.js';
+import { instalarAntiBan, resumoAntiBan } from './core/antiBan/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -3117,6 +3118,9 @@ async function createBotSocket(authDir) {
             logger
         });
 
+        /* 🛡️ Anti-ban: controla o ritmo dos envios, por mais rápida que seja a hospedagem. */
+        instalarAntiBan(KyaraSock, 'principal');
+
         currentSock = KyaraSock;
 
         /*
@@ -3979,6 +3983,7 @@ try {
 
                     console.log(`✅ Bot ${nomebot} iniciado com sucesso! Prefixo: ${prefixo} | Dono: ${nomedono}`);
                     data(`MessageQueue • ${messageQueue.batchSize} lotes • ${messageQueue.messagesPerBatch} por lote • ${messageQueue.maxWorkers} paralelas`);
+                    data(resumoAntiBan());
                 } catch (initErr) {
 
                     /*
