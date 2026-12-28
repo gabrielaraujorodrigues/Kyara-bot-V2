@@ -1,8 +1,11 @@
 // 🗣️ KYARA CONVERSA
 // Quando alguém puxa assunto com a Kyara no grupo ("oi bot, tudo bem?",
-// marcando ou respondendo a ela), a Kyara lê a mensagem, pensa a resposta
-// com IA e responde em ÁUDIO. A conversa continua por alguns minutos sem a
-// pessoa precisar chamar de novo. O dono do bot também pode conversar.
+// marcando ou respondendo a ela), a Kyara lê a mensagem e pensa a resposta
+// com IA, falando como uma mulher de verdade, administradora experiente do
+// grupo: informal, curta e direta. Ela decide sozinha se responde por TEXTO
+// ou por ÁUDIO (veja `escolherFormato`), como uma pessoa faria no zap.
+// A conversa continua por alguns minutos sem a pessoa precisar chamar de
+// novo. O dono do bot também pode conversar.
 //
 // IA usada, em ordem:
 //  1. Chave própria (recomendado). Coloque em dados/config/ia-conversa.json:
@@ -27,6 +30,7 @@ const CONFIG_FILE = path.resolve(__dirname, '..', '..', 'config', 'ia-conversa.j
 export const CONVERSA_ATIVA_MS = 2 * 60 * 1000; // a conversa segue por 2 minutos após a última resposta
 const MAX_HISTORICO = 8;
 const MAX_RESPOSTA = 220;
+const MAX_RESPOSTA_TEXTO = 280;
 
 export const MUSE_URL = 'https://api.meta.ai/v1';
 export const MUSE_MODELO = 'muse-spark-1.3';
@@ -86,6 +90,118 @@ export function limparParaFala(texto, limite = MAX_RESPOSTA) {
   return t;
 }
 
+/** Deixa a resposta pronta para ser enviada por escrito (mantém emoji e link, tira enfeite de IA). */
+export function limparParaTexto(texto, limite = MAX_RESPOSTA_TEXTO) {
+  let t = String(texto || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/^\s*(kyara|assistente|assistant|resposta)\s*:\s*/i, '')
+    .replace(/\*\*|__|~~|`/g, '')
+    .replace(/^\s*#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*•]\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^["“”']+|["“”']+$/g, '')
+    .trim();
+  if (t.length > limite) {
+    const corte = t.slice(0, limite);
+    const fim = Math.max(corte.lastIndexOf('. '), corte.lastIndexOf('! '), corte.lastIndexOf('? '));
+    t = fim > 60 ? corte.slice(0, fim + 1) : corte.replace(/\s+\S*$/, '');
+  }
+  return t;
+}
+
+/* ───────────────────── Texto ou áudio? (regras puras) ───────────────────── */
+
+const semAcento = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+/** A pessoa pediu para a Kyara responder por áudio? */
+export function pediuAudio(texto) {
+  const t = semAcento(texto);
+  if (pediuTexto(texto)) return false;
+  return /\b(manda|mande|envia|envie|responde|responda|fala|fale|grava|grave|diz|diga|solta)\b.{0,25}\b(audio|voz)\b|\b(por|em|no) (audio|voz)\b|\bquero (te )?(ouvir|escutar)\b|\b(ouvir|escutar) (a )?(sua|tua) voz\b/.test(t);
+}
+
+/** A pessoa pediu para a Kyara responder por escrito (ou disse que não pode ouvir)? */
+export function pediuTexto(texto) {
+  const t = semAcento(texto);
+  return /\b(nao|n|nem|num)\s+(posso|consigo|da pra|to podendo|tenho como)\s+(ouvir|escutar)\b|\bsem audio\b|\b(nao|n|num)\s+(manda|mande|envia|envie|quero)\s+(mais\s+)?audio\b|\bpar[ae] de (mandar |enviar )?audio\b|\b(escreve|escreva|digita|digite)\b|\b(por|em|no) (texto|escrito|mensagem)\b/.test(t);
+}
+
+/** A resposta tem algo que só funciona por escrito (link, comando, número, lista)? */
+export function precisaSerLida(resposta) {
+  const r = String(resposta || '');
+  return /https?:\/\/|www\.\S|\S+@\S+\.\S/i.test(r)       // link ou e-mail
+    || /(^|\s)[\/!#.][a-z]{2,}/i.test(r)                   // comando do bot (/play, !menu)
+    || /@\d{5,}/.test(r)                                    // marcação
+    || /\d{5,}|\d+[.,:\/-]\d+/.test(r)                     // telefone, valor, horário, data
+    || /\n\s*(\d+[.)]|[-*•])\s/.test(r);                   // lista
+}
+
+export const REGRAS_FORMATO = {
+  curtaDemais: 24,        // resposta menor que isso sai por texto ("sim kkk", "tô bem e vc?")
+  compridinha: 110,       // a partir daqui ninguém digita: maior chance de áudio
+  chanceBase: 0.3,        // de cada 10 respostas comuns, umas 3 em áudio
+  chanceComprida: 0.6,
+  chanceDesabafo: 0.7,    // assunto pessoal pede voz
+  maxAudiosSeguidos: 2,   // nunca 3 áudios seguidos no mesmo grupo
+  textosParaSubir: 4,     // depois de 4 textos seguidos, o áudio fica mais provável
+  subida: 0.3
+};
+
+/**
+ * Decide se a resposta vai por 'texto' ou por 'audio', como uma pessoa faria:
+ *  - por escrito: quando pedem, quando a resposta tem link/comando/número,
+ *    quando é curtinha, e para não mandar áudio atrás de áudio;
+ *  - por áudio: quando pedem, e com mais chance em resposta mais longa ou
+ *    em conversa pessoal (desabafo, saudade, tristeza).
+ * `ultimosFormatos` são os formatos das últimas respostas no grupo (mais recente no fim).
+ * `prefereTexto` vale quando a pessoa já disse que não pode ouvir.
+ */
+export function escolherFormato({ pergunta = '', resposta = '', ultimosFormatos = [], prefereTexto = false, sorteio = Math.random() } = {}, regras = REGRAS_FORMATO) {
+  const falavel = limparParaFala(resposta);
+  if (!/[a-zà-ú0-9]/i.test(falavel)) return 'texto';   // só emoji: não tem o que falar
+  if (pediuTexto(pergunta)) return 'texto';
+  if (precisaSerLida(resposta)) return 'texto';
+  if (pediuAudio(pergunta)) return 'audio';
+  if (prefereTexto) return 'texto';
+  if (falavel.length < regras.curtaDemais) return 'texto';
+
+  const seguidos = (formato) => {
+    let n = 0;
+    for (let i = ultimosFormatos.length - 1; i >= 0 && ultimosFormatos[i] === formato; i--) n += 1;
+    return n;
+  };
+  if (seguidos('audio') >= regras.maxAudiosSeguidos) return 'texto';
+
+  let chance = regras.chanceBase;
+  if (falavel.length >= regras.compridinha) chance = regras.chanceComprida;
+  if (/\b(triste|chorei|chorando|chorar|desabaf|sozinh|saudade|ansios|ansiedade|deprimid|terminei|termino|me sentindo|to mal|tava mal|preocupad|com medo|nao aguento)/.test(semAcento(pergunta))) {
+    chance = Math.max(chance, regras.chanceDesabafo);
+  }
+  if (seguidos('texto') >= regras.textosParaSubir) chance += regras.subida;
+  return sorteio < chance ? 'audio' : 'texto';
+}
+
+const formatosDosGrupos = new Map(); // grupo → ['texto', 'audio', ...]
+
+/** Formatos das últimas respostas da Kyara neste grupo. */
+export function formatosRecentes(grupo) {
+  return formatosDosGrupos.get(grupo) || [];
+}
+
+/** Anota o formato da resposta que acabou de sair. */
+export function registrarFormato(grupo, formato) {
+  if (!grupo) return;
+  if (!formatosDosGrupos.has(grupo)) {
+    if (formatosDosGrupos.size > 200) formatosDosGrupos.delete(formatosDosGrupos.keys().next().value);
+    formatosDosGrupos.set(grupo, []);
+  }
+  const lista = formatosDosGrupos.get(grupo);
+  lista.push(formato);
+  if (lista.length > 6) lista.splice(0, lista.length - 6);
+}
+
 const sortear = (lista, evitar) => {
   const opcoes = lista.filter((x) => x !== evitar);
   return (opcoes.length ? opcoes : lista)[Math.floor(Math.random() * (opcoes.length || lista.length))];
@@ -106,7 +222,7 @@ export function respostaPronta(texto, nome = '', evitar = '') {
   if (/boa tarde/.test(t)) return escolher([`Boa tarde${n}! Como está o seu dia?`, `Boa tarde${n}! Já almoçou?`]);
   if (/boa noite/.test(t)) return escolher([`Boa noite${n}! Como foi o seu dia?`, `Boa noite${n}! Vai dormir cedo hoje?`]);
   if (/obrigad|valeu|vlw/.test(t)) return escolher([`De nada${n}! Pode contar comigo.`, `Imagina${n}! Tô aqui pra isso.`]);
-  if (/quem (e|eh) (voce|vc)|seu nome|como (voce|vc) se chama/.test(t)) return 'Eu sou a Kyara, a guardiã aqui do grupo.';
+  if (/quem (e|eh) (voce|vc)|seu nome|como (voce|vc) se chama/.test(t)) return 'Sou a Kyara, adm aqui do grupo.';
   if (/\b(oi|ola|oie|opa|eai|e ai|salve|hey)\b/.test(t)) {
     return escolher([`Oi${n}! Tudo bem com você?`, `Oie${n}! Como você tá?`, `E aí${n}! Qual é a boa de hoje?`]);
   }
@@ -156,11 +272,13 @@ function agoraNoBrasil() {
 }
 
 const PERSONA = (nomeBot) => [
-  `Você é ${nomeBot || 'Kyara'}, uma garota brasileira de 19 anos, estilo anime, divertida, debochada na medida, carinhosa e muito à vontade. Você é membro e guardiã de um grupo de WhatsApp.`,
-  'Fale como gente de verdade fala no zap: português do Brasil informal, gírias leves, opinião própria, humor. Nunca soe como atendente ou robô.',
-  'Reaja ao que a pessoa disse de verdade: responda a pergunta, comente o assunto, zoe de leve ou dê sua opinião. Nunca responda com frase genérica e nunca repita uma resposta que você já deu.',
-  'Sua resposta vai virar ÁUDIO: no máximo duas frases curtas, sem emojis, sem listas, sem asteriscos e sem links.',
-  'Não diga que é uma IA nem fale de modelo, servidor ou programação. Só devolva uma pergunta quando fizer sentido para a conversa.'
+  `Você é ${nomeBot || 'Kyara'}, uma mulher brasileira de verdade e administradora experiente de grupos de WhatsApp. Você cuida deste grupo faz tempo: conhece a galera, sabe lidar com treta, spam e gente folgada, e resolve as coisas sem drama.`,
+  'Fale como brasileira fala no zap: informal, "tô", "tá", "pra", "né", gírias leves, humor e opinião própria. Nada de tom de atendente ou de robô: nunca comece com "Claro!", "Com certeza!" ou "Entendi", e nunca termine oferecendo ajuda.',
+  'Seja curta e direta: uma ou duas frases, indo direto ao ponto. Em dúvida, dê logo a resposta certa e útil, com segurança de quem entende do assunto. Se não souber, fala que não sabe, sem inventar.',
+  'Como administradora, você é firme e educada com quem passa do limite, acolhedora com quem chega e justa em briga. Não invente regras, comandos nem punições que você não conhece.',
+  'Reaja ao que a pessoa disse de verdade: responda a pergunta, comente o assunto, zoe de leve ou dê sua opinião. Nunca responda com frase genérica e nunca repita uma resposta que você já deu. Só devolva uma pergunta quando fizer sentido para a conversa.',
+  'Escreva só a mensagem que você mandaria, em texto corrido: sem listas, sem asteriscos, sem título e sem aspas. Emoji só de vez em quando, no máximo um.',
+  'Não puxe assunto de IA, modelo, servidor ou programação. Se alguém perguntar a sério se você é um bot, não minta: responda curto, com bom humor, e siga a conversa.'
 ].join('\n');
 
 function montarSistema({ nome, ehDono, nomeDono, nomeBot, grupo }) {
@@ -270,10 +388,10 @@ async function iaLocal(mensagens) {
 }
 
 /** Pede a resposta para as IAs, em ordem. Devolve { texto, origem }. */
-export async function responderComIA(mensagens, textoUsuario, nome, evitar = '') {
+export async function responderComIA(mensagens, textoUsuario, nome, evitar = '', limpar = limparParaFala) {
   for (const [origem, ia] of [['chave', iaComChave], ['publica', iaPublica], ['local', iaLocal]]) {
     try {
-      const texto = limparParaFala(await ia(mensagens));
+      const texto = limpar(await ia(mensagens));
       // Resposta igual à anterior não serve: tenta a próxima IA.
       if (texto && texto !== evitar) return { texto, origem };
     } catch (erro) {
@@ -303,26 +421,32 @@ export function ultimaRespostaPara(grupo, pessoa) {
 }
 
 /**
- * Responde em áudio. `gerarVoz(texto)` devolve o áudio em ogg/opus.
+ * Responde à pessoa por texto ou por áudio, o que ficar mais natural
+ * (veja `escolherFormato`). `gerarVoz(texto)` devolve o áudio em ogg/opus,
+ * na voz da Kyara.
  * `chamouDireto` diz se a pessoa falou com a Kyara (nome, marcação ou resposta).
  * Quando nenhuma IA responde e a pessoa não chamou direto, a Kyara fica
  * quieta, em vez de mandar frase pronta repetida.
- * Devolve true quando respondeu.
+ * Devolve 'texto' ou 'audio' quando respondeu, e false quando não respondeu.
  */
-export async function conversarEmAudio({ sock, info, grupo, pessoa, texto, nome, ehDono, nomeDono, nomeBot, gerarVoz, chamouDireto = true }) {
+export async function conversar({ sock, info, grupo, pessoa, texto, nome, ehDono, nomeDono, nomeBot, gerarVoz, chamouDireto = true }) {
   const c = conversaDe(`${grupo}:${pessoa}`);
   if (c.ocupado) return false;
   c.ocupado = true;
   try {
-    if (Date.now() - c.ultimaResposta > 15 * 60 * 1000) c.historico = [];
+    if (Date.now() - c.ultimaResposta > 15 * 60 * 1000) { c.historico = []; c.prefereTexto = false; }
     const pergunta = String(texto).trim().slice(0, 600);
+    // Quem disse que não pode ouvir recebe texto até pedir áudio de novo.
+    if (pediuTexto(pergunta)) c.prefereTexto = true;
+    else if (pediuAudio(pergunta)) c.prefereTexto = false;
+
     const mensagens = [
       { role: 'system', content: montarSistema({ nome, ehDono, nomeDono, nomeBot, grupo }) },
       ...c.historico,
       { role: 'user', content: pergunta }
     ];
-    sock.sendPresenceUpdate?.('recording', grupo).catch?.(() => {});
-    const { texto: resposta, origem } = await responderComIA(mensagens, pergunta, nome, c.ultimaFala || '');
+    sock.sendPresenceUpdate?.('composing', grupo).catch?.(() => {});
+    const { texto: resposta, origem } = await responderComIA(mensagens, pergunta, nome, c.ultimaFala || '', limparParaTexto);
     if (origem === 'pronta' && !chamouDireto) return false;
 
     c.historico.push({ role: 'user', content: pergunta }, { role: 'assistant', content: resposta });
@@ -331,16 +455,24 @@ export async function conversarEmAudio({ sock, info, grupo, pessoa, texto, nome,
     c.ultimaFala = resposta;
     lembrarMensagem(grupo, nomeBot || 'Kyara', resposta);
 
-    try {
-      const audio = await gerarVoz(resposta);
-      await sock.sendMessage(grupo, { audio, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: info });
-    } catch (erro) {
-      // Sem voz, responde por escrito para a pessoa não ficar sem resposta.
-      console.error('[CONVERSA] Voz:', String(erro?.message || erro).slice(0, 160));
-      await sock.sendMessage(grupo, { text: resposta }, { quoted: info });
+    let formato = typeof gerarVoz === 'function'
+      ? escolherFormato({ pergunta, resposta, ultimosFormatos: formatosRecentes(grupo), prefereTexto: !!c.prefereTexto })
+      : 'texto';
+    if (formato === 'audio') {
+      try {
+        sock.sendPresenceUpdate?.('recording', grupo).catch?.(() => {});
+        const audio = await gerarVoz(limparParaFala(resposta));
+        await sock.sendMessage(grupo, { audio, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: info });
+      } catch (erro) {
+        // Sem voz, responde por escrito para a pessoa não ficar sem resposta.
+        console.error('[CONVERSA] Voz:', String(erro?.message || erro).slice(0, 160));
+        formato = 'texto';
+      }
     }
-    console.log(`[CONVERSA] Respondi (${origem}) para ${nome || pessoa}.`);
-    return true;
+    if (formato === 'texto') await sock.sendMessage(grupo, { text: resposta }, { quoted: info });
+    registrarFormato(grupo, formato);
+    console.log(`[CONVERSA] Respondi por ${formato} (${origem}) para ${nome || pessoa}.`);
+    return formato;
   } catch (erro) {
     console.error('[CONVERSA]', erro?.message || erro);
     return false;
@@ -349,6 +481,9 @@ export async function conversarEmAudio({ sock, info, grupo, pessoa, texto, nome,
     sock.sendPresenceUpdate?.('paused', grupo).catch?.(() => {});
   }
 }
+
+/** Nome antigo, mantido para não quebrar quem já usa. */
+export const conversarEmAudio = conversar;
 
 /**
  * Pede para a IA uma fala livre da Kyara (chamar o grupo parado, comentar o

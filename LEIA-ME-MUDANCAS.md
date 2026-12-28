@@ -1,3 +1,16 @@
+# 💬 Kyara mais humana: administradora de verdade, texto ou áudio
+
+- **Jeito de falar:** nas conversas do grupo a Kyara agora fala como uma mulher brasileira de verdade, administradora experiente: informal, curta, direta e com resposta útil. Sem tom de atendente.
+- **Texto ou áudio, sozinha:** ela não responde mais tudo em áudio. A escolha é automática:
+  - **Texto** quando pedem ("escreve", "não posso ouvir"), quando a resposta tem link, comando, número ou horário, quando é curtinha, e para nunca mandar 3 áudios seguidos.
+  - **Áudio** (na mesma voz de antes) quando pedem ("manda áudio"), e com mais chance em resposta mais longa ou em conversa pessoal (desabafo, saudade). Em resposta comum, cerca de 3 em cada 10 saem em áudio.
+  - Quem diz que não pode ouvir recebe só texto até pedir áudio de novo. Se a voz falhar, a resposta sai por escrito.
+- **Ajustar:** os números ficam em `REGRAS_FORMATO`, no arquivo `dados/src/features/kyaraConversa.js` (por exemplo, `chanceBase: 0.3`).
+- Se alguém perguntar a sério se ela é um bot, ela não nega: responde curto, com humor, e segue a conversa.
+- Teste: `node --test dados/src/tests/kyaraFormato.test.mjs`
+
+---
+
 # 🛡️ Proteção anti-ban, dono e Node.js
 
 - **Dono:** Gabriel (`558694029686`). O LID do dono antigo foi removido; mande `/verificardono` para o bot para registrar o seu.

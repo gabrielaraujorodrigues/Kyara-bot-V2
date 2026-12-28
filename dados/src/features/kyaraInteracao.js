@@ -27,7 +27,7 @@ import { detectarInsulto } from './kyaraGuardiao.js';
 import { ensureBinaries } from '../utils/binarios.js';
 import { baixarMidiaYouTube } from './kyaraPlayNovo.js';
 import { motivoDeSpam } from './kyaraAntiSpam.js';
-import { deveConversar, conversarEmAudio, ultimaRespostaPara, chamouKyara, lembrarMensagem, movimentoDoGrupo, gerarFalaLivre } from './kyaraConversa.js';
+import { deveConversar, conversar, ultimaRespostaPara, chamouKyara, lembrarMensagem, movimentoDoGrupo, gerarFalaLivre, escolherFormato, formatosRecentes, registrarFormato } from './kyaraConversa.js';
 import { lancarDesafioDoGrupo, desafioLigado, jogoEmAndamento } from './kyaraDesafioMortal.js';
 import ytSearch from 'yt-search';
 
@@ -259,10 +259,10 @@ export async function handleKyaraInteracao({
     return false;
   }
 
-  // Conversa por IA, respondida em áudio (não trava as outras mensagens do grupo)
+  // Conversa por IA, respondida por texto ou áudio, o que for mais natural (não trava as outras mensagens do grupo)
   if (conversaLigada(from) && !jogoEmAndamento(from)) {
     if (deveConversar({ texto: body, falouComBot: alvo, falouComOutro, ultimaResposta: ultimaRespostaPara(from, sender) })) {
-      conversarEmAudio({
+      conversar({
         sock, info, grupo: from, pessoa: sender, texto: body, nome: primeiroNome(pushname),
         ehDono: !!isOwner, nomeDono: primeiroNome(nomeDono), nomeBot: primeiroNome(nomeBot) || 'Kyara', gerarVoz,
         chamouDireto: alvo || chamouKyara(body)
@@ -292,8 +292,18 @@ async function entrarNaConversa(sock, grupo, info, nomeBot) {
   });
   if (!fala) return; // sem IA disponível, a Kyara fica quieta
   lembrarMensagem(grupo, nomeBot, fala);
-  const audio = await gerarVoz(fala);
-  await sock.sendMessage(grupo, { audio, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: info });
+  let formato = escolherFormato({ resposta: fala, ultimosFormatos: formatosRecentes(grupo) });
+  if (formato === 'audio') {
+    try {
+      const audio = await gerarVoz(fala);
+      await sock.sendMessage(grupo, { audio, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: info });
+    } catch (e) {
+      console.error('[CONVERSA] Voz:', String(e?.message || e).slice(0, 160));
+      formato = 'texto';
+    }
+  }
+  if (formato === 'texto') await sock.sendMessage(grupo, { text: fala }, { quoted: info });
+  registrarFormato(grupo, formato);
 }
 
 async function punirSpam({ sock, info, from, sender, isBotAdmin, motivo }) {
