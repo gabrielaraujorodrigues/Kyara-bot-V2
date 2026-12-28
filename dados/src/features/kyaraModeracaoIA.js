@@ -190,16 +190,26 @@ export async function julgarComIA(pedido, pedirIA = responderComIA) {
 }
 
 const ultimaAnalise = new Map(); // grupo:pessoa → quando
+const removidos = new Map(); // grupo:pessoa → quando foi removido
+
+/** Anota a remoção, para análises que ainda estavam na fila não punirem de novo. */
+export function marcarRemocao(grupo, pessoa) {
+  if (removidos.size > 500) removidos.delete(removidos.keys().next().value);
+  removidos.set(`${grupo}:${pessoa}`, Date.now());
+}
 
 /**
  * Analisa a mensagem e aplica a decisão.
  * Devolve { acao: 'nada'|'avisar'|'remover', veredito } ou null quando a IA
  * não respondeu (quem chamou decide o que fazer nesse caso).
+ * `avisosAnteriores` pode ser uma função: ela é lida só depois da resposta da IA.
+ * `aoDecidir(acao)` é chamado antes de qualquer envio, para anotar o aviso na hora.
  */
 export async function moderarComIA({
   sock, info, grupo, pessoa, nome = '', suspeitas = [], botEhAdmin = false, soAviso = false,
-  avisosAnteriores = 0, nomeBot = 'Kyara', forcar = false, pedirIA = responderComIA, agora = Date.now()
+  avisosAnteriores = 0, aoDecidir, nomeBot = 'Kyara', forcar = false, pedirIA = responderComIA, agora = Date.now()
 }) {
+  const inicio = Date.now();
   const chave = `${grupo}:${pessoa}`;
   if (agora - (ultimaAnalise.get(chave) || 0) < REGRAS_MODERACAO.esperaPorPessoaMs && !forcar) {
     return { acao: 'nada', veredito: null };
@@ -219,14 +229,26 @@ export async function moderarComIA({
   }), pedirIA);
   if (!veredito) return null;
 
-  const acao = decidirAcao({ veredito, alvoEhAdmin, avisosAnteriores, botEhAdmin, soAviso });
+  // Lê os avisos agora, e não antes da análise: outra mensagem da mesma pessoa
+  // pode ter sido julgada enquanto a IA pensava. Entre esta leitura e o
+  // `aoDecidir` não pode haver `await`.
+  const anteriores = typeof avisosAnteriores === 'function' ? avisosAnteriores() : avisosAnteriores;
+  const acao = decidirAcao({ veredito, alvoEhAdmin, avisosAnteriores: anteriores, botEhAdmin, soAviso });
   const numero = numeroDe(pessoa);
   if (acao === 'nada') {
     console.log(`[MODERAÇÃO IA] Liberado (${veredito.brincadeira ? 'brincadeira' : 'sem infração'}): ${numero}`);
     return { acao, veredito };
   }
 
+  // A pessoa foi removida enquanto esta mensagem era analisada: só apaga.
+  const jaSaiu = (removidos.get(chave) || 0) >= inicio;
+  if (!jaSaiu) {
+    if (acao === 'remover') marcarRemocao(grupo, pessoa);
+    aoDecidir?.(acao);
+  }
+
   if (botEhAdmin) { try { await sock.sendMessage(grupo, { delete: info.key }); } catch {} }
+  if (jaSaiu) return { acao: 'nada', veredito };
   if (acao === 'remover') {
     let removido = false;
     try { await sock.groupParticipantsUpdate(grupo, [pessoa], 'remove'); removido = true; } catch {}
@@ -246,4 +268,4 @@ export async function moderarComIA({
 }
 
 /** Só para os testes: zera o controle de espera por pessoa. */
-export function limparEsperaDaModeracao() { ultimaAnalise.clear(); }
+export function limparEsperaDaModeracao() { ultimaAnalise.clear(); removidos.clear(); }

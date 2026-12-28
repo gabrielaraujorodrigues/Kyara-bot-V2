@@ -123,3 +123,26 @@ test('fluxo: sem resposta da IA, ninguém é punido por este módulo', async () 
   assert.equal(g.enviados.length, 0);
   assert.equal(g.removidos.length, 0);
 });
+
+test('fluxo: várias infrações leves enquanto a IA pensa dão um aviso e depois a remoção', async () => {
+  limparEsperaDaModeracao();
+  const g = grupoFalso();
+  const liberar = [];
+  const iaLenta = (_m, _t, _n, _e, limpar) => new Promise((resolve) => {
+    liberar.push(() => resolve({ texto: limpar(JSON.stringify(infracao())), origem: 'chave' }));
+  });
+  let avisos = 0;
+  const julgar = () => moderarComIA({
+    sock: g.sock, info: mensagem('me chama no pv'), grupo: 'g1', pessoa: '5511888880000@s.whatsapp.net',
+    suspeitas: ['pv'], botEhAdmin: true, forcar: true, pedirIA: iaLenta,
+    avisosAnteriores: () => avisos,
+    aoDecidir: (acao) => { avisos = acao === 'avisar' ? avisos + 1 : 0; }
+  });
+  const analises = [julgar(), julgar(), julgar()];
+  liberar.forEach((responder) => responder());
+  const resultados = await Promise.all(analises);
+  assert.deepEqual(resultados.map((r) => r.acao), ['avisar', 'remover', 'nada']);
+  assert.equal(g.removidos.length, 1);
+  assert.equal(g.enviados.filter((m) => m.text).length, 2); // um aviso e um comunicado de remoção
+  assert.equal(g.enviados.filter((m) => m.delete).length, 3); // as três mensagens são apagadas
+});

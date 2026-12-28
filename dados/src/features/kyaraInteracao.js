@@ -31,7 +31,7 @@ import { detectarInsulto } from './kyaraGuardiao.js';
 import { ensureBinaries } from '../utils/binarios.js';
 import { baixarMidiaYouTube } from './kyaraPlayNovo.js';
 import { motivoDeSpam, textoDaMensagemInteira, linksDaMensagem } from './kyaraAntiSpam.js';
-import { suspeitasDaMensagem, moderarComIA, avisosValidos } from './kyaraModeracaoIA.js';
+import { suspeitasDaMensagem, moderarComIA, avisosValidos, marcarRemocao } from './kyaraModeracaoIA.js';
 import { deveConversar, conversar, ultimaRespostaPara, chamouKyara, lembrarMensagem, movimentoDoGrupo, gerarFalaLivre, escolherFormato, formatosRecentes, registrarFormato } from './kyaraConversa.js';
 import { lancarDesafioDoGrupo, desafioLigado, jogoEmAndamento } from './kyaraDesafioMortal.js';
 import ytSearch from 'yt-search';
@@ -331,30 +331,31 @@ async function entrarNaConversa(sock, grupo, info, nomeBot) {
 async function moderarMensagem({ sock, info, from, sender, isBotAdmin, motivo, suspeitas, nome, nomeBot }) {
   const g = grupoEstado(from);
   const numero = String(sender).split('@')[0].split(':')[0];
-  const validos = avisosValidos(g.avisosIA?.[numero]);
+  const validos = () => avisosValidos(g.avisosIA?.[numero]);
+  // Grava o aviso assim que a decisão sai, antes dos envios.
+  const anotar = (acao) => {
+    if (acao === 'avisar') {
+      g.avisosIA = g.avisosIA || {};
+      g.avisosIA[numero] = [...validos(), Date.now()].slice(-5);
+      salvarEstado();
+    } else if (acao === 'remover' && g.avisosIA?.[numero]) {
+      delete g.avisosIA[numero];
+      salvarEstado();
+    }
+  };
   const resultado = await moderarComIA({
     sock, info, grupo: from, pessoa: sender, nome, suspeitas, botEhAdmin: !!isBotAdmin,
-    soAviso: moderacaoSoAvisa(from), avisosAnteriores: validos.length, nomeBot,
+    soAviso: moderacaoSoAvisa(from), avisosAnteriores: validos, aoDecidir: anotar, nomeBot,
     forcar: !!motivo || suspeitas.includes('link')
   });
-  if (resultado === null) {
-    if (motivo) await punirSpam({ sock, info, from, sender, isBotAdmin, motivo });
-    return;
-  }
-  if (resultado.acao === 'avisar') {
-    g.avisosIA = g.avisosIA || {};
-    g.avisosIA[numero] = [...validos, Date.now()].slice(-5);
-    salvarEstado();
-  } else if (resultado.acao === 'remover' && g.avisosIA?.[numero]) {
-    delete g.avisosIA[numero];
-    salvarEstado();
-  }
+  if (resultado === null && motivo) await punirSpam({ sock, info, from, sender, isBotAdmin, motivo });
 }
 
 async function punirSpam({ sock, info, from, sender, isBotAdmin, motivo }) {
   try { await sock.sendMessage(from, { delete: info.key }); } catch {}
   // Mesmo que a mensagem não possa ser apagada, quem mandou é removido.
   if (isBotAdmin) {
+    marcarRemocao(from, sender);
     try { await sock.groupParticipantsUpdate(from, [sender], 'remove'); } catch {}
   }
   const numero = String(sender).split('@')[0].split(':')[0];
