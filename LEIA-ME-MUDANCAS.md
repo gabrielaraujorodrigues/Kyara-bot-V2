@@ -218,7 +218,18 @@ A foto em visualização única continua valendo sozinha.
 
 ## Voz
 
-A voz gerada na hora (conversa, chamados novos) foi afinada para o mesmo tom do áudio do menu. Os áudios novos `sextou.ogg` e `desafio-mortal.ogg` foram gravados nesse mesmo tom. Para trocar qualquer áudio, substitua o arquivo em `dados/midias/interacao/`.
+Todas as respostas em áudio da Kyara nos grupos (conversa, entrada na conversa, chamado de grupo parado, aviso de desrespeito, aviso de link e o comando `ler`) saem agora de um lugar só: `dados/src/funcs/tts/voz-kyara.js`. É a mesma voz do áudio do menu: feminina, jovem e aguda (nota média por volta de 290 Hz).
+
+- Com a chave `GRADIUM_API_KEY`, a voz principal gera a fala e o bot afina sozinho para o tom do menu. Sem chave, ou se ela falhar, entra a voz de reserva, já no mesmo tom.
+- Antes de virar áudio, o texto passa por um filtro (`dados/src/funcs/tts/preparar-texto.js`):
+  - risada escrita (`kkkk`, `haha`, `rsrs`, `huehue`) vira pausa no meio da frase, ou uma interjeição curta no começo, no fim ou sozinha (`hehe`, `haha`, `ai ai, haha`), para a voz não soletrar letras repetidas;
+  - emojis, carinhas, enfeites, links, marcações e símbolos saem do texto;
+  - abreviações (`vc`, `tb`, `pq`, `mds`) viram palavras e letras esticadas (`oiiiii`) são encurtadas.
+- Mensagem sem nada para falar (só emojis) não vira áudio: a conversa responde por escrito.
+- Para trocar o que a voz diz no lugar da risada, edite `RISADAS_FALADAS` em `preparar-texto.js`.
+- Ajustes opcionais no `.env`: `KYARA_VOZ_TOM_HZ` (nota média, padrão 290), `KYARA_VOZ_TOM` (tom da voz de reserva, padrão 1.2), `KYARA_VOZ_RITMO` (padrão 0.98), `KYARA_VOZ_BRILHO` (reforço de agudos, padrão 2; 0 desliga).
+- Os áudios gravados (`menu-voz.ogg` e os de `dados/midias/interacao/`) continuam os mesmos. Para trocar qualquer um, substitua o arquivo.
+- Teste do filtro: `node --test dados/src/tests/kyaraVoz.test.mjs`.
 
 ## Vídeos do TikTok
 

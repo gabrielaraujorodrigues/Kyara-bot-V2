@@ -1,11 +1,7 @@
 import { WebSocket } from 'ws';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
 import fs from 'fs/promises';
 import path from 'path';
 import os from 'os';
-
-const execFileAsync = promisify(execFile);
 
 const GRADIUM_URL = process.env.GRADIUM_TTS_URL || 'wss://api.gradium.ai/api/speech/tts';
 const VOICE_ID = process.env.GRADIUM_VOICE_ID || 'KgC2Nqnjj48NUiyV';
@@ -18,7 +14,16 @@ function obterApiKey() {
   ).trim();
 }
 
-export async function gerarAudioLer(texto) {
+/** Diz se a voz principal (Gradium) tem chave configurada. */
+export function gradiumConfigurado() {
+  return !!obterApiKey();
+}
+
+/**
+ * Voz principal (Gradium). Devolve o áudio cru em WAV, sem tratamento:
+ * o tom e o formato final ficam por conta de voz-kyara.js.
+ */
+export async function sintetizarGradiumWav(texto) {
   if (!texto?.trim()) {
     throw new Error('Texto vazio.');
   }
@@ -35,7 +40,6 @@ export async function gerarAudioLer(texto) {
   await fs.mkdir(dir, { recursive: true });
 
   const wav = path.join(dir, `${id}.wav`);
-  const ogg = path.join(dir, `${id}.ogg`);
 
   try {
     const audioChunks = [];
@@ -156,34 +160,25 @@ export async function gerarAudioLer(texto) {
       });
     });
 
-    await fs.access(wav);
-
-    await execFileAsync(
-      'ffmpeg',
-      [
-        '-y',
-        '-i', wav,
-        '-c:a', 'libopus',
-        '-b:a', '48k',
-        '-vbr', 'on',
-        '-application', 'voip',
-        ogg
-      ],
-      { timeout: 60000 }
-    );
-
-    await fs.access(ogg);
-
-    return {
-      buffer: await fs.readFile(ogg),
-      mimetype: 'audio/ogg; codecs=opus',
-      ptt: true
-    };
+    return await fs.readFile(wav);
 
   } finally {
     await fs.rm(wav, { force: true }).catch(() => {});
-    await fs.rm(ogg, { force: true }).catch(() => {});
   }
+}
+
+/**
+ * Comando "ler" e demais chamadas antigas: usa a mesma voz de todas as
+ * respostas em áudio da Kyara (filtro de texto + voz + tom do menu).
+ */
+export async function gerarAudioLer(texto) {
+  const { gerarVozKyara } = await import('./voz-kyara.js');
+
+  return {
+    buffer: await gerarVozKyara(texto),
+    mimetype: 'audio/ogg; codecs=opus',
+    ptt: true
+  };
 }
 
 export default gerarAudioLer;

@@ -22,7 +22,7 @@ import os from 'os';
 import path from 'path';
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
-import { gerarAudioLer } from '../funcs/tts/ler.js';
+import { gerarVozKyara, gerarVozReserva, dividirParaVoz, TOM_DA_VOZ, RITMO_DA_VOZ } from '../funcs/tts/voz-kyara.js';
 import { detectarInsulto } from './kyaraGuardiao.js';
 import { ensureBinaries } from '../utils/binarios.js';
 import { baixarMidiaYouTube } from './kyaraPlayNovo.js';
@@ -174,60 +174,12 @@ export function fraseDesrespeito(nomePerfil) {
     : `${nome}, você não tem direitos! Está me desrespeitando, seu lixo. Calado!`;
 }
 
-// Voz de reserva (sem chave): usada quando a voz principal (Gradium) não está configurada ou falha.
-/** Divide um texto longo em pedaços de até `limite` letras, sem cortar palavras. */
-export function dividirParaVoz(texto, limite = 190) {
-  const pedacos = [];
-  let atual = '';
-  for (const palavra of String(texto || '').replace(/\s+/g, ' ').trim().split(' ')) {
-    if (!palavra) continue;
-    if (atual && `${atual} ${palavra}`.length > limite) { pedacos.push(atual); atual = ''; }
-    atual = atual ? `${atual} ${palavra}` : palavra.slice(0, limite);
-    if (/[.!?]$/.test(palavra) && atual.length > limite * 0.6) { pedacos.push(atual); atual = ''; }
-  }
-  if (atual) pedacos.push(atual);
-  return pedacos.slice(0, 6);
-}
-
-// Quanto a voz sobe de tom e o ritmo final. 1.20 deixa a voz gerada na hora
-// no mesmo tom dos áudios gravados (menu, bom dia, sextou, desafio mortal).
-export const TOM_DA_VOZ = 1.2;
-export const RITMO_DA_VOZ = 0.98;
-
-export async function gerarVozReserva(texto) {
-  const partes = [];
-  for (const pedaco of dividirParaVoz(texto)) {
-    const url = 'https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=pt-BR&q=' + encodeURIComponent(pedaco);
-    const resposta = await fetch(url, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36' },
-      signal: AbortSignal.timeout(15000)
-    });
-    if (!resposta.ok) throw new Error(`voz reserva: HTTP ${resposta.status}`);
-    partes.push(Buffer.from(await resposta.arrayBuffer()));
-  }
-  const mp3 = Buffer.concat(partes);
-  if (mp3.length < 1000) throw new Error('voz reserva: áudio vazio');
-  const bins = await ensureBinaries();
-  const base = path.join(os.tmpdir(), `kyara-voz-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
-  try {
-    fs.writeFileSync(`${base}.mp3`, mp3);
-    // Deixa a voz fina, no estilo anime, no mesmo tom do áudio do menu (por volta de 290 Hz).
-    await rodar(bins?.ffmpeg || 'ffmpeg', ['-y', '-i', `${base}.mp3`,
-      '-af', `aresample=48000,asetrate=48000*${TOM_DA_VOZ},aresample=48000,atempo=${RITMO_DA_VOZ}`, '-ac', '1', '-ar', '48000',
-      '-c:a', 'libopus', '-b:a', '48k', '-application', 'voip', `${base}.ogg`], 60000);
-    return fs.readFileSync(`${base}.ogg`);
-  } finally {
-    fs.rmSync(`${base}.mp3`, { force: true });
-    fs.rmSync(`${base}.ogg`, { force: true });
-  }
-}
+// Voz: todas as falas em áudio saem de funcs/tts/voz-kyara.js, que filtra o
+// texto (risadas, emojis, símbolos), gera a voz e afina no tom do áudio do menu.
+export { dividirParaVoz, gerarVozReserva, TOM_DA_VOZ, RITMO_DA_VOZ };
 
 export async function gerarVoz(texto) {
-  try {
-    return (await gerarAudioLer(texto)).buffer;
-  } catch {
-    return gerarVozReserva(texto);
-  }
+  return gerarVozKyara(texto);
 }
 
 // Os áudios fixos (parado-0, parado-1, bom-dia, desrespeito-usuario) já vêm gravados em dados/midias/interacao.

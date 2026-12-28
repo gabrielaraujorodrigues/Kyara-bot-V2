@@ -10,13 +10,13 @@ try {
   );
 
   await fs.writeFile(
-    'kyara-teste.wav',
+    'kyara-teste.ogg',
     audio.buffer
   );
 
   console.log('✅ Áudio gerado.');
   console.log(`📦 ${audio.buffer.length} bytes`);
-  console.log('📁 ~/kyara/kyara-teste.wav');
+  console.log('📁 kyara-teste.ogg');
 } catch (err) {
   console.error('❌ ERRO:', err.message);
   process.exit(1);
