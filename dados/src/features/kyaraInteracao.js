@@ -12,10 +12,14 @@
 // 6) Conversa por IA em áudio com quem puxa assunto com a Kyara. Ela lê as
 //    últimas mensagens do grupo para entender o assunto e, de vez em quando,
 //    entra na conversa sozinha.
+// 6b) Moderação com IA (ver kyaraModeracaoIA.js): a Kyara julga, pelo
+//    contexto, quem chama membro no privado, divulga grupo, manda link
+//    suspeito ou puxa conversa maliciosa. Brincadeira e administrador não
+//    são punidos; infração real leva aviso ou remoção.
 // 7) Sexta-feira: áudio "Sextou" no lugar do bom dia.
 // 8) Desafio mortal do dia (ver kyaraDesafioMortal.js).
 //
-// Comandos (admins): interacao on|off • antispam on|off • conversa on|off
+// Comandos (admins): interacao on|off • antispam on|off • conversa on|off • moderacao on|off|aviso|remover
 
 import fs from 'fs';
 import os from 'os';
@@ -26,7 +30,8 @@ import { gerarVozKyara, gerarVozReserva, dividirParaVoz, TOM_DA_VOZ, RITMO_DA_VO
 import { detectarInsulto } from './kyaraGuardiao.js';
 import { ensureBinaries } from '../utils/binarios.js';
 import { baixarMidiaYouTube } from './kyaraPlayNovo.js';
-import { motivoDeSpam } from './kyaraAntiSpam.js';
+import { motivoDeSpam, textoDaMensagemInteira, linksDaMensagem } from './kyaraAntiSpam.js';
+import { suspeitasDaMensagem, moderarComIA, avisosValidos } from './kyaraModeracaoIA.js';
 import { deveConversar, conversar, ultimaRespostaPara, chamouKyara, lembrarMensagem, movimentoDoGrupo, gerarFalaLivre, escolherFormato, formatosRecentes, registrarFormato } from './kyaraConversa.js';
 import { lancarDesafioDoGrupo, desafioLigado, jogoEmAndamento } from './kyaraDesafioMortal.js';
 import ytSearch from 'yt-search';
@@ -100,6 +105,9 @@ function grupoEstado(grupo) {
 export function interacaoLigada(grupo) { return grupoEstado(grupo).ativo !== false; }
 export function antispamLigado(grupo) { return grupoEstado(grupo).antispam !== false; }
 export function conversaLigada(grupo) { return grupoEstado(grupo).conversa !== false; }
+export function moderacaoLigada(grupo) { return grupoEstado(grupo).moderacao !== false; }
+/** No modo "só aviso" a moderação com IA nunca remove ninguém. */
+export function moderacaoSoAvisa(grupo) { return grupoEstado(grupo).moderacaoSoAviso === true; }
 
 /* ──────────────────────────── Utilidades ──────────────────────────── */
 
@@ -227,9 +235,21 @@ export async function handleKyaraInteracao({
   salvarEstado();
 
   // Anti-spam automático: link (até escondido ou em enquete) e venda/golpe
-  if (!isGroupAdmin && !isOwner && antispamLigado(from)) {
-    const motivo = motivoDeSpam(info.message, { ehComando: !!isCmd });
-    if (motivo) {
+  // Administrador e dono nunca passam pela moderação.
+  if (!isGroupAdmin && !isOwner) {
+    const motivo = antispamLigado(from) ? motivoDeSpam(info.message, { ehComando: !!isCmd }) : null;
+    if (moderacaoLigada(from)) {
+      // Moderação com IA: antes de punir, a IA confere o contexto (brincadeira não é punida).
+      const suspeitas = isCmd && !motivo ? [] : suspeitasDaMensagem(textoDaMensagemInteira(info.message), {
+        temLink: linksDaMensagem(info.message).length > 0
+      });
+      if (suspeitas.length || motivo) {
+        // Não trava as outras mensagens do grupo enquanto a IA pensa.
+        moderarMensagem({ sock, info, from, sender, isBotAdmin, motivo, suspeitas, nome: primeiroNome(pushname), nomeBot: primeiroNome(nomeBot) || 'Kyara' })
+          .catch((e) => console.error('[MODERAÇÃO IA]', e?.message || e));
+        if (motivo) return true;
+      }
+    } else if (motivo) {
       await punirSpam({ sock, info, from, sender, isBotAdmin, motivo });
       return true;
     }
@@ -304,6 +324,31 @@ async function entrarNaConversa(sock, grupo, info, nomeBot) {
   }
   if (formato === 'texto') await sock.sendMessage(grupo, { text: fala }, { quoted: info });
   registrarFormato(grupo, formato);
+}
+
+// Julga a mensagem com IA e guarda os avisos. Se nenhuma IA responder e a
+// mensagem bater na regra fixa do anti-spam (link/venda), vale a regra fixa.
+async function moderarMensagem({ sock, info, from, sender, isBotAdmin, motivo, suspeitas, nome, nomeBot }) {
+  const g = grupoEstado(from);
+  const numero = String(sender).split('@')[0].split(':')[0];
+  const validos = avisosValidos(g.avisosIA?.[numero]);
+  const resultado = await moderarComIA({
+    sock, info, grupo: from, pessoa: sender, nome, suspeitas, botEhAdmin: !!isBotAdmin,
+    soAviso: moderacaoSoAvisa(from), avisosAnteriores: validos.length, nomeBot,
+    forcar: !!motivo || suspeitas.includes('link')
+  });
+  if (resultado === null) {
+    if (motivo) await punirSpam({ sock, info, from, sender, isBotAdmin, motivo });
+    return;
+  }
+  if (resultado.acao === 'avisar') {
+    g.avisosIA = g.avisosIA || {};
+    g.avisosIA[numero] = [...validos, Date.now()].slice(-5);
+    salvarEstado();
+  } else if (resultado.acao === 'remover' && g.avisosIA?.[numero]) {
+    delete g.avisosIA[numero];
+    salvarEstado();
+  }
 }
 
 async function punirSpam({ sock, info, from, sender, isBotAdmin, motivo }) {
@@ -696,7 +741,8 @@ export function iniciarInteracao(sock) {
 const COMANDOS = {
   interacao: ['ativo', '💬 Interação da Kyara', '(grupo parado, bom dia, vídeo do dia e resposta a xingamentos)'],
   antispam: ['antispam', '🚫 Anti-spam', '(remove quem manda link, link escondido, link em enquete ou anúncio de venda)'],
-  conversa: ['conversa', '🗣️ Conversa por IA em áudio', '(a Kyara responde em áudio quem puxa assunto com ela)']
+  conversa: ['conversa', '🗣️ Conversa por IA', '(a Kyara responde, por texto ou áudio, quem puxa assunto com ela)'],
+  moderacao: ['moderacao', '🛡️ Moderação com IA', '(a Kyara analisa o contexto e avisa ou remove quem chama no privado, divulga grupo, manda link suspeito ou puxa conversa maliciosa; brincadeira e administrador não são punidos)']
 };
 export function ehComandoInteracao(command) {
   return Object.hasOwn(COMANDOS, String(command || '').toLowerCase());
@@ -708,6 +754,18 @@ export async function handleComandoInteracao({ command = 'interacao', from, q, i
   const [campo, titulo, detalhe] = COMANDOS[nome];
   const op = String(q || '').trim().toLowerCase();
   const g = grupoEstado(from);
+  if (nome === 'moderacao') {
+    if (op === 'aviso' || op === 'remover') {
+      g.moderacao = true;
+      g.moderacaoSoAviso = op === 'aviso';
+      salvarEstado();
+      return reply(`${titulo}: ligada, ${op === 'aviso' ? 'só avisa (não remove ninguém)' : 'avisa e remove'} neste grupo.`);
+    }
+    if (op !== 'on' && op !== 'off') {
+      const modo = g.moderacaoSoAviso === true ? 'só avisa' : 'avisa e remove';
+      return reply(`${titulo}: ${g.moderacao !== false ? `ligada (${modo})` : 'desligada'}\nUse: moderacao on | moderacao off | moderacao aviso | moderacao remover\n${detalhe}`);
+    }
+  }
   if (op === 'on' || op === 'off') {
     g[campo] = op === 'on';
     salvarEstado();

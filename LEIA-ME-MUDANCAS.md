@@ -1,3 +1,33 @@
+# 🛡️ Moderação com IA nas mensagens do grupo
+
+A Kyara agora analisa o contexto da conversa para achar infração de verdade:
+
+- chamar membro para o privado (PV) ou pedir contato;
+- divulgar outro grupo, canal ou comunidade;
+- link suspeito;
+- conversa maliciosa (golpe, assédio, ameaça, pedido de fotos, senha ou dados).
+
+**Antes de punir, a IA confere se é só brincadeira.** Regras que não dependem da IA:
+
+- administrador e dono nunca são avisados nem removidos;
+- mensagem dirigida a um administrador (resposta ou marcação) nunca remove, no máximo avisa;
+- brincadeira entre membros não é punida;
+- se nenhuma IA responder, este módulo não pune ninguém. Link e anúncio de venda continuam caindo na regra fixa do anti-spam, como antes.
+
+**Infração real de membro comum:** leve → apaga a mensagem e dá um aviso natural; se repetir em até 24h, remove. Grave (golpe, link malicioso, assédio, ameaça) → remove direto. Se a Kyara não for administradora, ela só avisa.
+
+**O que mudou no anti-spam:** com a moderação ligada, link e venda passam primeiro pela IA. Link normal dentro do assunto pode ser liberado. Com a moderação desligada, tudo volta a ser como antes (qualquer link remove).
+
+**Comandos (admins):** `moderacao on` • `moderacao off` • `moderacao aviso` (só avisa, nunca remove) • `moderacao remover` (avisa e remove). Vem ligada.
+
+**Ajustar:** `REGRAS_MODERACAO`, em `dados/src/features/kyaraModeracaoIA.js` (quantos avisos antes de remover, validade do aviso).
+
+**Importante:** a análise usa a mesma IA da conversa. Sem chave em `dados/config/ia-conversa.json`, a IA pública responde 1 vez a cada 45 segundos, então a análise pode demorar.
+
+Teste: `node --test dados/src/tests/kyaraModeracaoIA.test.mjs`
+
+---
+
 # 💬 Kyara mais humana: administradora de verdade, texto ou áudio
 
 - **Jeito de falar:** nas conversas do grupo a Kyara agora fala como uma mulher brasileira de verdade, administradora experiente: informal, curta, direta e com resposta útil. Sem tom de atendente.
