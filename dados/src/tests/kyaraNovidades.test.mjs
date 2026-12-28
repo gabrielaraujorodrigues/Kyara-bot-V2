@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { motivoDeSpam } from '../features/kyaraAntiSpam.js';
 import { tarefasPendentes, dividirParaVoz } from '../features/kyaraInteracao.js';
 import { deveConversar, limparParaFala, respostaPronta, CONVERSA_ATIVA_MS } from '../features/kyaraConversa.js';
-import { planejarCorrida, ESPERA_MAXIMA_YOUTUBE_MS } from '../features/kyaraPlayNovo.js';
+import { planejarCorrida, ESPERA_MAXIMA_YOUTUBE_MS, PRAZO_AUDIO_MS } from '../features/kyaraPlayNovo.js';
 
 /* ───────────── Anti-spam automático ───────────── */
 
@@ -96,14 +96,18 @@ test('texto longo é dividido em pedaços que a voz aceita', () => {
 
 /* ───────────── Play mais rápido ───────────── */
 
-test('os caminhos de download largam com 5 segundos de diferença', () => {
+test('os dois primeiros caminhos largam juntos e os outros a cada 3 segundos', () => {
   const plano = planejarCorrida(['yt-dlp', 'conversor', 'soundcloud']);
-  assert.deepEqual(plano.map((p) => p.inicio), [0, 5000, 10000]);
+  assert.deepEqual(plano.map((p) => p.inicio), [0, 0, 3000]);
 });
 
-test('a música do SoundCloud espera o YouTube por no máximo 25 segundos', () => {
-  assert.equal(ESPERA_MAXIMA_YOUTUBE_MS, 25000);
+test('a música do SoundCloud espera o YouTube por no máximo 10 segundos', () => {
+  assert.equal(ESPERA_MAXIMA_YOUTUBE_MS, 10000);
   assert.equal(planejarCorrida(['yt-dlp', 'soundcloud'])[1].reserva, true);
   // Se o SoundCloud foi o que funcionou por último, ele larga na frente e não espera.
   assert.equal(planejarCorrida(['soundcloud', 'yt-dlp'])[0].reserva, false);
+});
+
+test('o play responde em menos de um minuto, mesmo quando nada baixa', () => {
+  assert.ok(PRAZO_AUDIO_MS < 60 * 1000);
 });

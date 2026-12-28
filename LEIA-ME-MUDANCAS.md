@@ -1,3 +1,12 @@
+# ⚡ Play: responde mais rápido e nunca fica calado
+
+- Música chega em poucos segundos mesmo quando o YouTube bloqueia a hospedagem: o SoundCloud larga junto com o YouTube e o bot espera no máximo 10 segundos pelo YouTube.
+- Se nada baixar, o bot avisa em menos de um minuto.
+- Na busca do SoundCloud, a gravação original vem antes de remix e cover. Se só houver outra versão, ela é enviada.
+- Menos reações por pedido, para a música não esperar na fila do anti-ban.
+
+---
+
 # 🛡️ Moderação com IA nas mensagens do grupo
 
 A Kyara agora analisa o contexto da conversa para achar infração de verdade:

@@ -104,10 +104,13 @@ function lembrarMetodo(kind, name) {
 const corrida = new AsyncLocalStorage();
 
 /* De quantos em quantos segundos um novo caminho entra na corrida. */
-export const INTERVALO_LARGADA_MS = 5000;
+export const INTERVALO_LARGADA_MS = 3000;
 
 /* A partir deste tempo, a música achada no SoundCloud já pode ser enviada. */
-export const ESPERA_MAXIMA_YOUTUBE_MS = 25000;
+export const ESPERA_MAXIMA_YOUTUBE_MS = 10000;
+
+/* Música: passou disso, o bot desiste e avisa, em vez de ficar calado. */
+export const PRAZO_AUDIO_MS = 55000;
 
 function sinalDaCorrida() {
   return corrida.getStore()?.signal || null;
@@ -450,8 +453,11 @@ async function downloadWithYtDlp(video, kind, dir, bins) {
   const clients = hasCookies ? [null, ...YT_CLIENTS.filter(Boolean)] : YT_CLIENTS;
 
   let lastError = null;
+  let bloqueios = 0;
 
   for (const client of clients) {
+    if (sinalDaCorrida()?.aborted) throw new Error('cancelado');
+
     const args = [...base];
 
     if (client) {
@@ -484,6 +490,12 @@ async function downloadWithYtDlp(video, kind, dir, bins) {
       try {
         fs.rmSync(path.join(dir, name), { force: true });
       } catch {}
+    }
+
+    /* Dois "não é um robô" seguidos = IP bloqueado: os outros clientes só atrasam. */
+    if (!hasCookies && /not a bot/i.test(String(lastError?.message || ''))) {
+      bloqueios += 1;
+      if (bloqueios >= 2) break;
     }
   }
 
@@ -714,56 +726,78 @@ function musicQuery(video) {
   return `${author} ${title}`;
 }
 
+/* Versões que só servem se a pessoa pediu (ou se não houver outra). */
+const OUTRAS_VERSOES =
+  'remix|rmx| mix|cover|karaok|playback|instrumental|funk|pisadinha|arrocha|pancad|com grave|meganejo|extended|mashup|slowed|sped|speed|8d';
+
+/** Tentativas de busca no SoundCloud: primeiro a versão original, depois o que foi pedido. */
+export function buscasSoundCloud(video) {
+  const titulo = musicQuery(video);
+  const pedido = extractVideoId(video.busca) ? '' : String(video.busca || '').trim();
+  const pediuOutra = new RegExp(OUTRAS_VERSOES, 'i').test(`${pedido} ${video.title || ''}`);
+  const tentativas = [];
+
+  if (titulo) tentativas.push({ query: titulo, soOriginal: !pediuOutra });
+  if (pedido && !pediuOutra) tentativas.push({ query: pedido, soOriginal: true });
+  if (pedido || titulo) tentativas.push({ query: pedido || titulo, soOriginal: false });
+
+  return tentativas;
+}
+
 async function downloadFromSoundCloud(video, dir, bins) {
   if (!bins.ytdlp) throw new Error('yt-dlp indisponível');
 
-  const query = musicQuery(video);
+  const tentativas = buscasSoundCloud(video);
 
-  if (!query) throw new Error('sem título para procurar');
+  if (!tentativas.length) throw new Error('sem título para procurar');
 
   /* Só aceita faixa completa (evita as prévias de 30 segundos). */
   const seconds = Number(video.seconds) || 0;
 
-  const filter = seconds
+  const duracao = seconds
     ? `duration>${Math.floor(seconds * 0.7)} & duration<${Math.ceil(seconds * 1.4)}`
     : 'duration>60 & duration<1200';
 
-  const args = [
-    '--no-warnings',
-    '--no-progress',
-    '--no-part',
-    '--ignore-errors',
-    '--retries', '2',
-    '--socket-timeout', '20',
-    '--max-filesize', '200M',
-    '--match-filter', filter,
-    '--max-downloads', '1',
-    '-f', 'bestaudio[protocol^=http]/bestaudio',
-    '-o', path.join(dir, 'sc-%(id)s.%(ext)s')
-  ];
-
-  if (bins.ffmpeg) {
-    if (bins.ffmpeg !== 'ffmpeg') args.push('--ffmpeg-location', bins.ffmpeg);
-
-    args.push('-x', '--audio-format', 'mp3', '--audio-quality', '128K');
-  }
-
-  args.push(`scsearch6:${query}`);
-
   let runError = null;
 
-  try {
-    await run(bins.ytdlp, args);
-  } catch (error) {
-    /* O yt-dlp sai com "erro" ao atingir --max-downloads: é esperado. */
-    runError = error;
+  for (const { query, soOriginal } of tentativas) {
+    if (sinalDaCorrida()?.aborted) throw new Error('cancelado');
+
+    const args = [
+      '--no-warnings',
+      '--no-progress',
+      '--no-part',
+      '--ignore-errors',
+      '--retries', '2',
+      '--socket-timeout', '10',
+      '--concurrent-fragments', '4',
+      '--max-filesize', '200M',
+      '--match-filter', soOriginal ? `${duracao} & title!~='(?i)${OUTRAS_VERSOES}'` : duracao,
+      '--max-downloads', '1',
+      /* O arquivo vem pronto (mp3/m4a): converter só atrasava o envio. */
+      '-f', 'bestaudio[protocol^=http]/bestaudio',
+      '-o', path.join(dir, 'sc-%(id)s.%(ext)s')
+    ];
+
+    if (bins.ffmpeg && bins.ffmpeg !== 'ffmpeg') {
+      args.push('--ffmpeg-location', bins.ffmpeg);
+    }
+
+    args.push(`scsearch10:${query}`);
+
+    try {
+      await run(bins.ytdlp, args, 30000);
+    } catch (error) {
+      /* O yt-dlp sai com "erro" ao atingir --max-downloads: é esperado. */
+      runError = error;
+    }
+
+    const file = findOutput(dir, ['mp3', 'm4a', 'opus', 'ogg', 'webm']);
+
+    if (file) return file;
+
+    clearDir(dir);
   }
-
-  const file = findOutput(dir, ['mp3', 'm4a', 'opus', 'ogg', 'webm']);
-
-  if (file) return file;
-
-  clearDir(dir);
 
   throw new Error(
     'SoundCloud: ' +
@@ -1014,7 +1048,8 @@ async function toMp3(file, bins) {
 export function planejarCorrida(nomes, intervalo = INTERVALO_LARGADA_MS) {
   return nomes.map((name, index) => ({
     name,
-    inicio: index * intervalo,
+    /* Os dois primeiros largam juntos; os outros entram um de cada vez. */
+    inicio: Math.max(0, index - 1) * intervalo,
     /* Se o SoundCloud larga na frente, o YouTube já vinha falhando: não espera. */
     reserva: name === 'soundcloud' && index > 0
   }));
@@ -1044,8 +1079,8 @@ export async function baixarMidiaYouTube(video, kind) {
 
   if (kind === 'audio') {
     allMethods.push(
-      ['conversor', () => downloadWithConverter(video, pasta('conversor'))],
-      ['soundcloud', () => downloadFromSoundCloud(video, pasta('soundcloud'), bins)]
+      ['soundcloud', () => downloadFromSoundCloud(video, pasta('soundcloud'), bins)],
+      ['conversor', () => downloadWithConverter(video, pasta('conversor'))]
     );
   }
 
@@ -1146,6 +1181,13 @@ export async function baixarMidiaYouTube(video, kind) {
       timers.push(setTimeout(() => {
         if (plano.indexOf(item) >= proximo) largar();
       }, item.inicio));
+    }
+
+    if (kind === 'audio') {
+      timers.push(setTimeout(() => {
+        if (!reserva) errors.push(`tempo esgotado (${PRAZO_AUDIO_MS / 1000}s)`);
+        decidir(reserva);
+      }, PRAZO_AUDIO_MS));
     }
   });
 
@@ -1296,6 +1338,8 @@ export async function handleKyaraPlay({
       return true;
     }
 
+    video.busca = query;
+
     const card = buildCard(video, kind);
 
     /* O download começa na hora, enquanto o cartão é enviado em paralelo. */
@@ -1309,8 +1353,6 @@ export async function handleKyaraPlay({
         { quoted: info }
       )
       .catch(() => say(card));
-
-    react(sock, from, info, '⏳');
 
     const result = await downloadPromise;
     await cardPromise;
@@ -1367,8 +1409,6 @@ export async function handleKyaraPlay({
         );
       }
     }
-
-    await react(sock, from, info, '✅');
 
     console.log(
       `[KYARA PLAY] ✅ ${kind} enviado (${result.method}): ${video.title}`
